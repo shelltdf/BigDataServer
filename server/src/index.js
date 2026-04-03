@@ -456,11 +456,31 @@ app.post('/api/projects/:id/upload', uploadMany.array('files', 500), async (req,
       return jsonError(res, 400, 'not a directory', 'VALIDATION');
     }
     const destDirResolved = path.resolve(destDir);
+    /** 与 files 顺序一一对应，由前端显式传入，避免部分环境丢失 multipart 文件名中的路径分隔符 */
+    let pathList = null;
+    try {
+      const raw = req.body?.pathList;
+      if (raw != null && String(raw).trim() !== '') {
+        pathList = JSON.parse(String(raw));
+      }
+    } catch {
+      await unlinkUploadTemps(files);
+      return jsonError(res, 400, 'invalid pathList JSON', 'VALIDATION');
+    }
+    if (pathList != null) {
+      if (!Array.isArray(pathList) || pathList.length !== files.length) {
+        await unlinkUploadTemps(files);
+        return jsonError(res, 400, 'pathList length must match files', 'VALIDATION');
+      }
+    }
     const uploaded = [];
     let totalSize = 0;
-    for (const file of files) {
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
       const tmpPath = file.path;
-      const parts = splitSafeUploadRel(file.originalname);
+      const relSource =
+        pathList != null ? String(pathList[i] || '') : String(file.originalname || '');
+      const parts = splitSafeUploadRel(relSource);
       if (!parts || !parts.length) {
         if (tmpPath) await fs.unlink(tmpPath).catch(() => {});
         return jsonError(res, 400, 'invalid file path', 'VALIDATION');
@@ -559,11 +579,14 @@ app.post('/api/projects/:id/fs/upload-chunk', chunkMulter.single('chunk'), async
     if (!file) return jsonError(res, 400, 'chunk required', 'VALIDATION');
     const chunkIndex = Number(req.body.chunkIndex);
     const totalChunks = Number(req.body.totalChunks);
-    const fileName = String(req.body.fileName || '').trim();
+    const fileNameRaw = String(req.body.relativePath || req.body.fileName || '')
+      .trim()
+      .replace(/\\/g, '/');
     const relativeDirRaw = String(req.body.relativeDir || '');
     let uploadId = String(req.body.uploadId || '').trim();
 
-    if (!fileName || /[/\\]/.test(fileName) || fileName === '.' || fileName === '..') {
+    const pathParts = splitSafeUploadRel(fileNameRaw);
+    if (!pathParts || !pathParts.length) {
       await fs.unlink(file.path).catch(() => {});
       return jsonError(res, 400, 'invalid fileName', 'VALIDATION');
     }
@@ -582,6 +605,7 @@ app.post('/api/projects/:id/fs/upload-chunk', chunkMulter.single('chunk'), async
       await fs.unlink(file.path).catch(() => {});
       return jsonError(res, 400, 'invalid path', 'VALIDATION');
     }
+    const destDirResolved = path.resolve(destDir);
     let st;
     try {
       st = await fs.stat(destDir);
@@ -606,18 +630,19 @@ app.post('/api/projects/:id/fs/upload-chunk', chunkMulter.single('chunk'), async
         sessionPath,
         lastIndex: 0,
         totalChunks,
-        fileName,
+        fileName: fileNameRaw,
         relativeDir: relativeDirRaw,
         projectId: project.id,
       });
       if (totalChunks === 1) {
-        const dest = path.resolve(path.join(destDir, fileName));
-        const relUnder = path.relative(path.resolve(destDir), dest);
+        const dest = path.resolve(path.join(destDirResolved, ...pathParts));
+        const relUnder = path.relative(destDirResolved, dest);
         if (relUnder.startsWith('..') || path.isAbsolute(relUnder)) {
           await fs.unlink(sessionPath).catch(() => {});
           chunkSessions.delete(uploadId);
           return jsonError(res, 400, 'path escapes', 'VALIDATION');
         }
+        await fs.mkdir(path.dirname(dest), { recursive: true });
         await fs.rename(sessionPath, dest);
         chunkSessions.delete(uploadId);
         return res.json({
@@ -633,7 +658,7 @@ app.post('/api/projects/:id/fs/upload-chunk', chunkMulter.single('chunk'), async
     if (!sess || sess.projectId !== project.id) {
       return jsonError(res, 400, 'invalid uploadId', 'VALIDATION');
     }
-    if (fileName !== sess.fileName || relativeDirRaw !== sess.relativeDir) {
+    if (fileNameRaw !== sess.fileName || relativeDirRaw !== sess.relativeDir) {
       return jsonError(res, 400, 'metadata mismatch', 'VALIDATION');
     }
     if (chunkIndex !== sess.lastIndex + 1) {
@@ -644,7 +669,13 @@ app.post('/api/projects/:id/fs/upload-chunk', chunkMulter.single('chunk'), async
 
     if (chunkIndex === totalChunks - 1) {
       const destDirResolved = path.resolve(destDir);
-      const dest = path.resolve(path.join(destDirResolved, sess.fileName));
+      const finalParts = splitSafeUploadRel(sess.fileName);
+      if (!finalParts || !finalParts.length) {
+        await fs.unlink(sess.sessionPath).catch(() => {});
+        chunkSessions.delete(uploadId);
+        return jsonError(res, 400, 'invalid session path', 'VALIDATION');
+      }
+      const dest = path.resolve(path.join(destDirResolved, ...finalParts));
       const relUnder = path.relative(destDirResolved, dest);
       if (relUnder.startsWith('..') || path.isAbsolute(relUnder)) {
         await fs.unlink(sess.sessionPath).catch(() => {});
@@ -652,6 +683,7 @@ app.post('/api/projects/:id/fs/upload-chunk', chunkMulter.single('chunk'), async
         return jsonError(res, 400, 'path escapes', 'VALIDATION');
       }
       try {
+        await fs.mkdir(path.dirname(dest), { recursive: true });
         await fs.rename(sess.sessionPath, dest);
       } catch (e) {
         await fs.unlink(sess.sessionPath).catch(() => {});

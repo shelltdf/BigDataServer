@@ -42,6 +42,21 @@
             <dd>{{ project.configPath }}</dd>
           </div>
         </dl>
+
+        <h2 class="settings-h2">{{ t('gis.projectNotesSection') }}</h2>
+        <form class="form notes-form" @submit.prevent="onSaveNotes">
+          <label class="notes-label">
+            {{ t('gis.projectNotesLabel') }}
+            <textarea
+              v-model="notes"
+              rows="3"
+              class="notes-ta"
+              :placeholder="t('gis.projectNotesPlaceholder')"
+            />
+          </label>
+          <button type="submit" :disabled="savingNotes">{{ t('gis.saveNotes') }}</button>
+        </form>
+        <p v-if="notesSaveMsg" class="muted notes-msg">{{ notesSaveMsg }}</p>
       </div>
 
       <div v-show="tab === 'layers'" class="tab-panel" role="tabpanel">
@@ -56,7 +71,7 @@
 import { onMounted, ref } from 'vue';
 import { useRoute } from 'vue-router';
 import GisEditorWorkspace from '../components/GisEditorWorkspace.vue';
-import { fetchProject, type Project } from '../api';
+import { fetchProject, patchProject, type Project } from '../api';
 import { useI18n } from '../i18n';
 
 const { t } = useI18n();
@@ -69,6 +84,9 @@ const id = String(route.params.id || '');
 const loading = ref(true);
 const error = ref<string | null>(null);
 const project = ref<Project | null>(null);
+const notes = ref('');
+const savingNotes = ref(false);
+const notesSaveMsg = ref<string | null>(null);
 
 async function load() {
   loading.value = true;
@@ -81,6 +99,7 @@ async function load() {
       return;
     }
     project.value = p;
+    notes.value = p.settings?.gis?.notes ?? '';
   } catch (e) {
     error.value = e instanceof Error ? e.message : t('dashboard.loadError');
     project.value = null;
@@ -91,6 +110,24 @@ async function load() {
 
 function onSaved(p: Project) {
   project.value = p;
+}
+
+async function onSaveNotes() {
+  if (!project.value) return;
+  notesSaveMsg.value = null;
+  savingNotes.value = true;
+  try {
+    const updated = await patchProject(project.value.id, {
+      settings: { gis: { notes: notes.value } },
+    });
+    project.value = updated;
+    notes.value = updated.settings?.gis?.notes ?? '';
+    notesSaveMsg.value = t('static.saved');
+  } catch (e) {
+    notesSaveMsg.value = e instanceof Error ? e.message : t('dashboard.loadError');
+  } finally {
+    savingNotes.value = false;
+  }
 }
 
 onMounted(load);
@@ -157,6 +194,26 @@ onMounted(load);
 }
 .gis-panel {
   max-width: none;
+}
+.settings-h2 {
+  margin: 20px 0 10px;
+  font-size: 16px;
+}
+.notes-label {
+  flex: 1 1 100%;
+  min-width: min(100%, 520px);
+}
+.notes-ta {
+  width: 100%;
+  min-height: 72px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  font: inherit;
+  resize: vertical;
+}
+.notes-msg {
+  margin-top: 4px;
 }
 .muted.sm {
   font-size: 13px;

@@ -385,13 +385,19 @@ export function uploadFilesWithProgress(
         onProgress(0, e.loaded, 0);
       }
     };
-    const fd = new FormData();
-    fd.append('relativeDir', relativeDir);
-    for (const f of files) {
+    const paths = files.map((f) => {
       const rel =
         (f as File & { webkitRelativePath?: string }).webkitRelativePath?.replace(/\\/g, '/') ||
         f.name;
-      fd.append('files', f, rel);
+      return rel;
+    });
+    const fd = new FormData();
+    fd.append('relativeDir', relativeDir);
+    /** 与 files 顺序一致；multipart 第三参数在部分环境下会丢路径，故单独传 JSON */
+    fd.append('pathList', JSON.stringify(paths));
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      fd.append('files', f, f.name);
     }
     xhr.send(fd);
   });
@@ -478,15 +484,21 @@ export async function uploadFileInChunks(
   const totalChunks = Math.max(1, Math.ceil(total / chunkSize));
   let uploadId = '';
   let loaded = 0;
+  /** 与 multipart 一致：文件夹上传时用 webkitRelativePath 保留子目录 */
+  const relativeFilePath =
+    (file as File & { webkitRelativePath?: string }).webkitRelativePath?.replace(/\\/g, '/') ||
+    file.name;
   for (let i = 0; i < totalChunks; i++) {
     const slice = file.slice(i * chunkSize, Math.min((i + 1) * chunkSize, total));
     const fd = new FormData();
-    fd.append('chunk', slice, 'chunk');
+    /** 必须先追加文本字段再追加文件，否则部分环境下 multer 无法填充 req.body，导致 400 */
     fd.append('chunkIndex', String(i));
     fd.append('totalChunks', String(totalChunks));
-    fd.append('fileName', file.name);
+    fd.append('fileName', relativeFilePath);
+    fd.append('relativePath', relativeFilePath);
     fd.append('relativeDir', relativeDir);
     if (uploadId) fd.append('uploadId', uploadId);
+    fd.append('chunk', slice, 'chunk');
     const res = await fetch(`/api/projects/${projectId}/fs/upload-chunk`, {
       method: 'POST',
       body: fd,

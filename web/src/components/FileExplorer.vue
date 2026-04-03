@@ -1172,30 +1172,38 @@ async function runUpload(files: File[]) {
   msg.value = null;
   uploading.value = true;
   uploadPercent.value = 0;
-  uploadLabel.value = `${t('explorer.uploading')} (${files.length})…`;
+  const total = files.length;
+  const relBase = currentAddressPath.value;
+  const direct = files.filter((f) => !shouldUseChunkUpload(f));
+  const chunked = files.filter((f) => shouldUseChunkUpload(f));
+  uploadLabel.value = `${t('explorer.uploading')} (${total})…`;
   try {
-    for (let i = 0; i < files.length; i++) {
-      const f = files[i];
-      uploadLabel.value = `${t('explorer.uploading')} (${i + 1}/${files.length}) ${f.name}`;
-      if (shouldUseChunkUpload(f)) {
-        await uploadFileInChunks(props.projectId, f, currentAddressPath.value, (pct, loaded, total) => {
-          uploadPercent.value = pct;
-          if (total) {
-            uploadLabel.value = `${f.name} ${pct}% · ${formatSize(loaded)} / ${formatSize(total)}`;
-          } else {
-            uploadLabel.value = `${f.name} ${pct}%`;
-          }
-        });
-      } else {
-        await uploadFilesWithProgress(props.projectId, [f], currentAddressPath.value, (pct, loaded, total) => {
-          uploadPercent.value = pct;
-          if (total) {
-            uploadLabel.value = `${f.name} ${pct}% · ${formatSize(loaded)} / ${formatSize(total)}`;
-          } else {
-            uploadLabel.value = `${formatSize(loaded)}…`;
-          }
-        });
-      }
+    const BATCH = 500;
+    let finished = 0;
+    for (let s = 0; s < direct.length; s += BATCH) {
+      const batch = direct.slice(s, s + BATCH);
+      uploadLabel.value = `${t('explorer.uploading')} ${finished + 1}–${finished + batch.length}/${total}…`;
+      await uploadFilesWithProgress(props.projectId, batch, relBase, (pct) => {
+        const slice = (pct / 100) * batch.length;
+        uploadPercent.value = Math.round(((finished + slice) / Math.max(1, total)) * 100);
+      });
+      finished += batch.length;
+      uploadPercent.value = Math.round((finished / Math.max(1, total)) * 100);
+    }
+    for (let i = 0; i < chunked.length; i++) {
+      const f = chunked[i];
+      uploadLabel.value = `${t('explorer.uploading')} ${finished + 1}/${total} ${f.name}`;
+      await uploadFileInChunks(props.projectId, f, relBase, (pct, loaded, tot) => {
+        const slice = pct / 100;
+        uploadPercent.value = Math.round(((finished + slice) / Math.max(1, total)) * 100);
+        if (tot) {
+          uploadLabel.value = `${f.name} ${pct}% · ${formatSize(loaded)} / ${formatSize(tot)}`;
+        } else {
+          uploadLabel.value = `${f.name} ${pct}%`;
+        }
+      });
+      finished += 1;
+      uploadPercent.value = Math.round((finished / Math.max(1, total)) * 100);
     }
     msg.value = `${t('explorer.uploaded')} ${files.length} ${t('explorer.items')}`;
     await refreshTree();
