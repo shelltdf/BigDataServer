@@ -26,6 +26,7 @@
         >{{ t('explorer.uploadTarget') }}
         <code>{{ currentPathDisplay }}</code></span
       >
+      <p class="toolbar-upload-note muted">{{ t('explorer.uploadNote') }}</p>
     </div>
 
     <div class="address" :aria-label="t('explorer.address')">
@@ -50,17 +51,39 @@
         <div class="tree-scroll">
           <p v-if="treeLoading" class="muted pad">{{ t('explorer.loadingTree') }}</p>
           <p v-else-if="treeError" class="error pad">{{ treeError }}</p>
-          <FsTreeNode
-            v-else
-            :nodes="rootNodes"
-            :depth="0"
-            :selected-path="treeSelectedPath"
-            :empty-label="t('explorer.treeEmpty')"
-            @select="onSelect"
-            @toggle="onToggle"
-            @activate="onActivate"
-            @contextmenu="onTreeContextMenu"
-          />
+          <div v-else class="tree-root-wrap">
+            <div
+              class="tree-row tree-root-row"
+              :class="{ selected: treeRootRowSelected }"
+              @click="onTreeRootClick"
+            >
+              <button
+                v-if="rootNodes.length > 0"
+                type="button"
+                class="tw-toggle"
+                :aria-expanded="rootTreeExpanded"
+                @click.stop="rootTreeExpanded = !rootTreeExpanded"
+              >
+                {{ rootTreeExpanded ? '▼' : '▶' }}
+              </button>
+              <span v-else class="tw-spacer tree-root-spacer" />
+              <span class="tw-ico">📁</span>
+              <span class="tw-name">{{ t('explorer.treeRoot') }}</span>
+            </div>
+            <div class="tree-indent-root">
+              <FsTreeNode
+                v-show="rootTreeExpanded"
+                :nodes="rootNodes"
+                :depth="1"
+                :selected-path="treeSelectedPath"
+                :empty-label="t('explorer.treeEmpty')"
+                @select="onSelect"
+                @toggle="onToggle"
+                @activate="onActivate"
+                @contextmenu="onTreeContextMenu"
+              />
+            </div>
+          </div>
         </div>
       </aside>
 
@@ -83,6 +106,12 @@
             <div class="upload-progress-fill" :style="{ width: uploadPercent + '%' }" />
           </div>
           <span class="upload-progress-text">{{ uploadLabel }}</span>
+        </div>
+        <div v-if="downloading" class="upload-progress download-progress" role="status">
+          <div class="upload-progress-track">
+            <div class="upload-progress-fill download-progress-fill" :style="{ width: downloadPercent + '%' }" />
+          </div>
+          <span class="upload-progress-text">{{ downloadLabel }}</span>
         </div>
         <div
           ref="listScrollRef"
@@ -209,7 +238,7 @@
       <section class="props-panel">
         <div class="panel-title panel-title-bar">{{ t('explorer.props') }}</div>
         <div v-if="!selectedNode" class="props-empty">{{ t('explorer.propsEmpty') }}</div>
-        <template v-else>
+        <div v-else class="props-body">
           <p v-if="selectedCount > 1" class="props-multi">{{ t('explorer.selectedN').replace('{n}', String(selectedCount)) }}</p>
           <dl v-if="selectedCount <= 1" class="props-dl">
             <div>
@@ -237,7 +266,16 @@
           <div v-if="selectedCount <= 1 && selectedNode.kind === 'file' && isPreviewableImage(selectedNode.name)" class="preview-block">
             <div class="preview-title">{{ t('explorer.preview') }}</div>
             <div class="preview-frame">
-              <img :src="previewUrl" :alt="selectedNode.name" class="preview-img" @error="previewErr = true" />
+              <img
+                :key="imagePreviewObjectUrl || previewUrl"
+                :src="imagePreviewObjectUrl || previewUrl"
+                :alt="selectedNode.name"
+                class="preview-img"
+                decoding="async"
+                crossorigin="anonymous"
+                @load="previewErr = false"
+                @error="previewErr = true"
+              />
               <p v-if="previewErr" class="preview-fail">{{ t('explorer.preview.imageFail') }}</p>
             </div>
           </div>
@@ -252,28 +290,86 @@
           </div>
 
           <div v-if="selectedCount <= 1 && selectedNode.kind === 'file'" class="url-qr-block">
+            <label class="url-mode-row">
+              <span class="url-mode-label">{{ t('explorer.urlMode') }}</span>
+              <select v-model="urlDisplayMode" class="url-mode-select">
+                <option value="browser">{{ t('explorer.urlMode.browser') }}</option>
+                <option value="lan">{{ t('explorer.urlMode.lan') }}</option>
+                <option value="public">{{ t('explorer.urlMode.public') }}</option>
+                <option value="local">{{ t('explorer.urlMode.local') }}</option>
+              </select>
+            </label>
+            <p v-if="urlDisplayMode === 'lan'" class="url-base-hint muted sm">{{ t('explorer.urlLanHint') }}</p>
+            <input
+              v-if="urlDisplayMode === 'lan'"
+              v-model="lanOriginInput"
+              type="text"
+              class="url-base-input mono"
+              placeholder="http://192.168.1.10:8080"
+              @change="persistLanOrigin"
+            />
+            <p v-if="urlDisplayMode === 'public'" class="url-base-hint muted sm">{{ t('explorer.urlPublicHint') }}</p>
+            <input
+              v-if="urlDisplayMode === 'public'"
+              v-model="publicOriginInput"
+              type="text"
+              class="url-base-input mono"
+              placeholder="https://example.com"
+              @change="persistPublicOrigin"
+            />
+            <p v-if="urlDisplayMode === 'local' && !storagePath" class="muted sm url-local-warn">{{ t('explorer.urlLocalNoStorage') }}</p>
+            <p class="full-url-label">{{ t('explorer.fullUrl') }}</p>
+            <p class="full-url mono">{{ displayUrl }}</p>
             <div class="props-actions props-actions-row">
-              <button type="button" class="tb tb-secondary" @click="copyPublicFileUrl">{{ t('explorer.copyUrl') }}</button>
-              <button
-                type="button"
-                class="tb tb-primary"
-                @click="openFileNode(selectedNode)"
-              >
-                {{ t('explorer.open') }}
-              </button>
+              <button type="button" class="tb tb-secondary" @click="copyDisplayedUrl">{{ t('explorer.copyUrl') }}</button>
+              <button type="button" class="tb tb-primary" @click="openFileNode(selectedNode)">{{ t('explorer.open') }}</button>
+              <button type="button" class="tb tb-accent" :disabled="downloading" @click="runDownloadSelection">{{ t('explorer.download') }}</button>
             </div>
             <p class="qr-hint muted sm">{{ t('explorer.qrHint') }}</p>
             <div v-if="filePublicUrlQr" class="qr-wrap">
               <img :src="filePublicUrlQr" alt="" class="qr-img" width="160" height="160" />
             </div>
           </div>
-          <div v-else-if="selectedCount <= 1 && selectedNode.kind === 'directory'" class="props-actions">
-            <button type="button" class="tb tb-secondary" @click="copyFolderPublicUrl">{{ t('explorer.copyUrl') }}</button>
+          <div v-else-if="selectedCount <= 1 && selectedNode.kind === 'directory'" class="url-qr-block url-dir-block">
+            <label class="url-mode-row">
+              <span class="url-mode-label">{{ t('explorer.urlMode') }}</span>
+              <select v-model="urlDisplayMode" class="url-mode-select">
+                <option value="browser">{{ t('explorer.urlMode.browser') }}</option>
+                <option value="lan">{{ t('explorer.urlMode.lan') }}</option>
+                <option value="public">{{ t('explorer.urlMode.public') }}</option>
+                <option value="local">{{ t('explorer.urlMode.local') }}</option>
+              </select>
+            </label>
+            <p v-if="urlDisplayMode === 'lan'" class="url-base-hint muted sm">{{ t('explorer.urlLanHint') }}</p>
+            <input
+              v-if="urlDisplayMode === 'lan'"
+              v-model="lanOriginInput"
+              type="text"
+              class="url-base-input mono"
+              placeholder="http://192.168.1.10:8080"
+              @change="persistLanOrigin"
+            />
+            <p v-if="urlDisplayMode === 'public'" class="url-base-hint muted sm">{{ t('explorer.urlPublicHint') }}</p>
+            <input
+              v-if="urlDisplayMode === 'public'"
+              v-model="publicOriginInput"
+              type="text"
+              class="url-base-input mono"
+              placeholder="https://example.com"
+              @change="persistPublicOrigin"
+            />
+            <p v-if="urlDisplayMode === 'local' && !storagePath" class="muted sm url-local-warn">{{ t('explorer.urlLocalNoStorage') }}</p>
+            <p class="full-url-label">{{ t('explorer.fullUrl') }}</p>
+            <p class="full-url mono">{{ displayUrl }}</p>
+            <div class="props-actions">
+              <button type="button" class="tb tb-secondary" @click="copyDisplayedUrl">{{ t('explorer.copyUrl') }}</button>
+            </div>
+            <p class="qr-hint muted sm">{{ t('explorer.qrHint') }}</p>
+            <div v-if="filePublicUrlQr" class="qr-wrap">
+              <img :src="filePublicUrlQr" alt="" class="qr-img" width="160" height="160" />
+            </div>
           </div>
-          <div class="props-actions">
-            <button type="button" class="tb tb-danger" @click="requestDeleteSelection">{{ t('explorer.delete') }}</button>
-          </div>
-        </template>
+        </div>
       </section>
     </div>
 
@@ -366,15 +462,24 @@ import FsTreeNode from './FsTreeNode.vue';
 import type { TreeNode } from './fsTreeTypes';
 import {
   deleteProjectFsEntry,
+  downloadBlobWithProgress,
+  downloadProjectZipBlob,
   listProjectFs,
   mkdirProjectFs,
   renameProjectFsEntry,
+  shouldUseChunkUpload,
+  uploadFileInChunks,
   uploadFilesWithProgress,
   type FsEntry,
 } from '../api';
 import { useI18n } from '../i18n';
 
-const props = defineProps<{ projectId: string }>();
+const LAN_BASE_KEY = 'bigdata_explorer_lan_origin';
+const PUBLIC_BASE_KEY = 'bigdata_explorer_public_origin';
+
+type UrlDisplayMode = 'browser' | 'lan' | 'public' | 'local';
+
+const props = defineProps<{ projectId: string; storagePath?: string }>();
 
 const { t } = useI18n();
 
@@ -419,6 +524,15 @@ const renameTargetRel = ref('');
 const renameInputRef = ref<HTMLInputElement | null>(null);
 const pendingDeletes = ref<TreeNode[]>([]);
 const filePublicUrlQr = ref('');
+/** 图片预览优先使用 fetch 后的 blob URL，避免部分环境下 img 直接加载静态路径失败 */
+const imagePreviewObjectUrl = ref<string | null>(null);
+const urlDisplayMode = ref<UrlDisplayMode>('browser');
+const lanOriginInput = ref('');
+const publicOriginInput = ref('');
+const rootTreeExpanded = ref(true);
+const downloading = ref(false);
+const downloadPercent = ref(0);
+const downloadLabel = ref('');
 let rubberListeners: { move: (e: MouseEvent) => void; up: (e: MouseEvent) => void } | null = null;
 
 const selectedCount = computed(() => selectedRelPaths.value.size);
@@ -454,6 +568,48 @@ const treeSelectedPath = computed(() => {
   if (!n) return '';
   if (n.kind === 'directory') return n.relPath;
   return parentRelPath(n.relPath);
+});
+
+function normalizedOrigin(raw: string): string {
+  const s = raw.trim().replace(/\/+$/, '');
+  if (!s) return '';
+  if (!/^https?:\/\//i.test(s)) return `http://${s}`;
+  return s;
+}
+
+function originForMode(mode: UrlDisplayMode): string {
+  if (typeof window === 'undefined') return '';
+  if (mode === 'browser') return window.location.origin;
+  if (mode === 'lan') {
+    const o = normalizedOrigin(lanOriginInput.value);
+    return o || window.location.origin;
+  }
+  if (mode === 'public') {
+    const o = normalizedOrigin(publicOriginInput.value);
+    return o || window.location.origin;
+  }
+  return '';
+}
+
+function localDiskPathForRel(rel: string): string {
+  const base = (props.storagePath || '').trim();
+  const parts = rel.split('/').filter(Boolean);
+  if (!base) return parts.join('/');
+  const sep = /\\/.test(base) ? '\\' : '/';
+  return [base.replace(/[/\\]+$/, ''), ...parts].join(sep);
+}
+
+const treeRootRowSelected = computed(() => treeSelectedPath.value === '');
+
+const displayUrl = computed(() => {
+  const n = selectedNode.value;
+  if (!n || selectedCount.value > 1) return '';
+  if (urlDisplayMode.value === 'local') {
+    return localDiskPathForRel(n.relPath);
+  }
+  let path = staticFileUrl(n.relPath);
+  if (n.kind === 'directory' && !path.endsWith('/')) path += '/';
+  return `${originForMode(urlDisplayMode.value)}${path}`;
 });
 
 const sortedListEntries = computed(() => {
@@ -681,17 +837,10 @@ function ctxOpen() {
   }
 }
 
-function publicAbsoluteUrlForRel(rel: string): string {
-  if (typeof window === 'undefined') return '';
-  const path = staticFileUrl(rel);
-  return `${window.location.origin}${path}`;
-}
-
-function copyPublicFileUrl() {
-  const n = selectedNode.value;
-  if (!n || n.kind !== 'file') return;
-  const url = publicAbsoluteUrlForRel(n.relPath);
-  void navigator.clipboard.writeText(url).then(
+function copyDisplayedUrl() {
+  const u = displayUrl.value;
+  if (!u) return;
+  void navigator.clipboard.writeText(u).then(
     () => {
       msg.value = t('explorer.urlCopied');
     },
@@ -701,27 +850,122 @@ function copyPublicFileUrl() {
   );
 }
 
-function copyFolderPublicUrl() {
-  const n = selectedNode.value;
-  if (!n || n.kind !== 'directory') return;
-  let path = staticFileUrl(n.relPath);
-  if (!path.endsWith('/')) path += '/';
-  const url = `${window.location.origin}${path}`;
-  void navigator.clipboard.writeText(url).then(
-    () => {
-      msg.value = t('explorer.urlCopied');
-    },
-    () => {
-      msg.value = 'Clipboard unavailable';
+function persistLanOrigin() {
+  try {
+    localStorage.setItem(LAN_BASE_KEY, lanOriginInput.value.trim());
+  } catch {
+    /* ignore */
+  }
+}
+
+function persistPublicOrigin() {
+  try {
+    localStorage.setItem(PUBLIC_BASE_KEY, publicOriginInput.value.trim());
+  } catch {
+    /* ignore */
+  }
+}
+
+function onTreeRootClick() {
+  goRoot();
+}
+
+function triggerBrowserDownload(blob: Blob, filename: string) {
+  const a = document.createElement('a');
+  const u = URL.createObjectURL(blob);
+  a.href = u;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(u);
+}
+
+function collectSelectedNodesForDownload(): TreeNode[] {
+  const out: TreeNode[] = [];
+  const rels = selectedRelPaths.value.size
+    ? [...selectedRelPaths.value]
+    : selectedNode.value
+      ? [selectedNode.value.relPath]
+      : [];
+  for (const rel of rels) {
+    const e = sortedListEntries.value.find((x) => entryRel(x) === rel);
+    if (e) {
+      out.push(entryToNode(e, currentAddressPath.value));
+    } else if (selectedNode.value?.relPath === rel) {
+      out.push(selectedNode.value);
     }
-  );
+  }
+  return out;
+}
+
+async function runDownloadSelection() {
+  const nodes = collectSelectedNodesForDownload();
+  if (!nodes.length) {
+    msg.value = t('explorer.downloadNoFiles');
+    return;
+  }
+  const paths = nodes.map((n) => n.relPath);
+  const needZip = nodes.length > 1 || nodes.some((n) => n.kind === 'directory');
+  msg.value = null;
+  downloading.value = true;
+  downloadPercent.value = 0;
+  try {
+    if (needZip) {
+      downloadLabel.value = t('explorer.downloadingZip');
+      const blob = await downloadProjectZipBlob(props.projectId, paths, (pct, loaded, total) => {
+        downloadPercent.value = pct;
+        if (total) {
+          downloadLabel.value = `${pct}% · ${formatSize(loaded)} / ${formatSize(total)}`;
+        } else {
+          downloadLabel.value = `${formatSize(loaded)}…`;
+        }
+      });
+      triggerBrowserDownload(blob, `download-${Date.now()}.zip`);
+      msg.value = t('explorer.downloaded');
+      return;
+    }
+    const node = nodes[0];
+    const url = staticFileUrl(node.relPath);
+    downloadLabel.value = `${t('explorer.downloading')} ${node.name}`;
+    const blob = await downloadBlobWithProgress(url, (pct, loaded, total) => {
+      downloadPercent.value = pct;
+      if (total) {
+        downloadLabel.value = `${pct}% · ${formatSize(loaded)} / ${formatSize(total)}`;
+      }
+    });
+    triggerBrowserDownload(blob, node.name);
+    msg.value = t('explorer.downloaded');
+  } catch (e) {
+    msg.value = e instanceof Error ? e.message : 'Download failed';
+  } finally {
+    downloading.value = false;
+    downloadPercent.value = 0;
+    downloadLabel.value = '';
+  }
+}
+
+function qrHttpUrlForRel(rel: string, kind: 'file' | 'directory'): string {
+  let path = staticFileUrl(rel);
+  if (kind === 'directory' && !path.endsWith('/')) path += '/';
+  const pub = normalizedOrigin(publicOriginInput.value);
+  const lan = normalizedOrigin(lanOriginInput.value);
+  const origin =
+    pub ||
+    lan ||
+    (typeof window !== 'undefined' ? window.location.origin : '');
+  return `${origin}${path}`;
 }
 
 function ctxCopyFileUrl() {
   closeCtxMenu();
   const n = selectedNode.value;
   if (!n || n.kind !== 'file') return;
-  void navigator.clipboard.writeText(publicAbsoluteUrlForRel(n.relPath));
+  let text: string;
+  if (urlDisplayMode.value === 'local') {
+    text = localDiskPathForRel(n.relPath);
+  } else {
+    text = `${originForMode(urlDisplayMode.value)}${staticFileUrl(n.relPath)}`;
+  }
+  void navigator.clipboard.writeText(text);
 }
 
 function ctxCopyPath() {
@@ -980,12 +1224,14 @@ function openFileNode(node: TreeNode) {
 const previewUrl = computed(() => {
   const n = selectedNode.value;
   if (!n || n.kind !== 'file' || !isPreviewableImage(n.name)) return '';
-  return staticFileUrl(n.relPath);
+  const base = staticFileUrl(n.relPath);
+  const v = encodeURIComponent(n.mtime || String(n.size ?? 0));
+  return `${base}?v=${v}`;
 });
 
 function isPreviewableImage(name: string): boolean {
-  const lower = name.toLowerCase();
-  return /\.(png|jpe?g|gif|webp|svg|bmp|ico)$/i.test(lower);
+  const base = name.trim();
+  return /\.(png|jpe?g|jfif|pjpeg|gif|webp|svg|bmp|ico|avif)$/i.test(base);
 }
 
 function formatSize(n: number): string {
@@ -1062,14 +1308,29 @@ async function runUpload(files: File[]) {
   uploadPercent.value = 0;
   uploadLabel.value = `${t('explorer.uploading')} (${files.length})…`;
   try {
-    await uploadFilesWithProgress(props.projectId, files, currentAddressPath.value, (pct, loaded, total) => {
-      uploadPercent.value = pct;
-      if (total) {
-        uploadLabel.value = `${pct}% · ${formatSize(loaded)} / ${formatSize(total)}`;
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      uploadLabel.value = `${t('explorer.uploading')} (${i + 1}/${files.length}) ${f.name}`;
+      if (shouldUseChunkUpload(f)) {
+        await uploadFileInChunks(props.projectId, f, currentAddressPath.value, (pct, loaded, total) => {
+          uploadPercent.value = pct;
+          if (total) {
+            uploadLabel.value = `${f.name} ${pct}% · ${formatSize(loaded)} / ${formatSize(total)}`;
+          } else {
+            uploadLabel.value = `${f.name} ${pct}%`;
+          }
+        });
       } else {
-        uploadLabel.value = `${formatSize(loaded)}…`;
+        await uploadFilesWithProgress(props.projectId, [f], currentAddressPath.value, (pct, loaded, total) => {
+          uploadPercent.value = pct;
+          if (total) {
+            uploadLabel.value = `${f.name} ${pct}% · ${formatSize(loaded)} / ${formatSize(total)}`;
+          } else {
+            uploadLabel.value = `${formatSize(loaded)}…`;
+          }
+        });
       }
-    });
+    }
     msg.value = `${t('explorer.uploaded')} ${files.length} ${t('explorer.items')}`;
     await refreshTree();
   } catch (e) {
@@ -1105,13 +1366,56 @@ watch(previewUrl, () => {
 });
 
 watch(
-  () => [selectedNode.value?.relPath, selectedNode.value?.kind, selectedCount.value] as const,
+  () =>
+    [
+      selectedNode.value?.relPath,
+      selectedNode.value?.kind,
+      selectedNode.value?.name,
+    ] as const,
+  async (_, __, onCleanup) => {
+    if (imagePreviewObjectUrl.value) {
+      URL.revokeObjectURL(imagePreviewObjectUrl.value);
+      imagePreviewObjectUrl.value = null;
+    }
+    const n = selectedNode.value;
+    if (!n || n.kind !== 'file' || !isPreviewableImage(n.name)) return;
+    previewErr.value = false;
+    const ac = new AbortController();
+    onCleanup(() => ac.abort());
+    try {
+      const res = await fetch(staticFileUrl(n.relPath), {
+        credentials: 'same-origin',
+        signal: ac.signal,
+      });
+      if (!res.ok) throw new Error('fetch failed');
+      const blob = await res.blob();
+      imagePreviewObjectUrl.value = URL.createObjectURL(blob);
+    } catch (e) {
+      if ((e as Error).name === 'AbortError') return;
+      previewErr.value = true;
+    }
+  },
+  { immediate: true }
+);
+
+watch(
+  () =>
+    [
+      selectedNode.value?.relPath,
+      selectedNode.value?.kind,
+      selectedCount.value,
+      urlDisplayMode.value,
+      lanOriginInput.value,
+      publicOriginInput.value,
+    ] as const,
   async () => {
     filePublicUrlQr.value = '';
     const n = selectedNode.value;
-    if (selectedCount.value !== 1 || !n || n.kind !== 'file') return;
+    if (selectedCount.value !== 1 || !n) return;
+    if (urlDisplayMode.value === 'local') return;
     try {
-      filePublicUrlQr.value = await QRCode.toDataURL(publicAbsoluteUrlForRel(n.relPath), {
+      const url = qrHttpUrlForRel(n.relPath, n.kind);
+      filePublicUrlQr.value = await QRCode.toDataURL(url, {
         width: 160,
         margin: 1,
       });
@@ -1154,12 +1458,22 @@ function onDocumentClick() {
 }
 
 onMounted(() => {
+  try {
+    lanOriginInput.value = localStorage.getItem(LAN_BASE_KEY) || '';
+    publicOriginInput.value = localStorage.getItem(PUBLIC_BASE_KEY) || '';
+  } catch {
+    /* ignore */
+  }
   void refreshTree();
   document.addEventListener('click', onDocumentClick);
 });
 
 onUnmounted(() => {
   document.removeEventListener('click', onDocumentClick);
+  if (imagePreviewObjectUrl.value) {
+    URL.revokeObjectURL(imagePreviewObjectUrl.value);
+    imagePreviewObjectUrl.value = null;
+  }
 });
 </script>
 
@@ -1244,6 +1558,14 @@ onUnmounted(() => {
   border-radius: 4px;
   font-size: 11px;
 }
+.toolbar-upload-note {
+  flex: 1 1 100%;
+  margin: 0;
+  padding: 0 12px 8px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: #94a3b8;
+}
 .tb-sep {
   width: 1px;
   height: 24px;
@@ -1301,6 +1623,7 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  min-height: 0;
 }
 .list-panel {
   border-right: 1px solid #cbd5e1;
@@ -1308,6 +1631,7 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  min-height: 0;
   position: relative;
 }
 .list-panel-head {
@@ -1361,6 +1685,16 @@ onUnmounted(() => {
   font-size: 11px;
   color: #065f46;
   font-weight: 600;
+}
+.download-progress {
+  background: #eff6ff;
+  border-bottom: 1px solid #93c5fd;
+}
+.download-progress .upload-progress-text {
+  color: #1e40af;
+}
+.download-progress-fill {
+  background: linear-gradient(90deg, #3b82f6, #2563eb) !important;
 }
 .list-scroll {
   position: relative;
@@ -1646,7 +1980,113 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  padding-bottom: 0;
+}
+.props-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
   padding-bottom: 12px;
+}
+.tree-root-wrap {
+  margin: 0;
+}
+.tree-indent-root {
+  padding-left: 6px;
+}
+.tree-root-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 13px;
+}
+.tree-root-row:hover {
+  background: #e0f2fe;
+}
+.tree-root-row.selected {
+  background: #bae6fd;
+  outline: 1px solid #0284c7;
+}
+.tree-root-wrap .tw-toggle {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid #64748b;
+  border-radius: 3px;
+  background: #fff;
+  cursor: pointer;
+  font-size: 10px;
+  line-height: 1;
+  flex-shrink: 0;
+  color: #0f172a;
+}
+.tree-root-wrap .tw-ico {
+  flex-shrink: 0;
+}
+.tree-root-wrap .tw-name {
+  word-break: break-all;
+  color: #0f172a;
+}
+.url-mode-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.url-mode-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: #64748b;
+}
+.url-mode-select {
+  font: inherit;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid #cbd5e1;
+  background: #fff;
+  max-width: 100%;
+}
+.url-base-hint {
+  margin: 0 0 6px;
+}
+.url-base-input {
+  width: 100%;
+  box-sizing: border-box;
+  margin-bottom: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid #cbd5e1;
+  font-size: 12px;
+}
+.url-local-warn {
+  margin: 0 0 8px;
+}
+.full-url-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: #475569;
+  margin: 0 0 4px;
+}
+.full-url {
+  margin: 0 0 12px;
+  font-size: 11px;
+  line-height: 1.45;
+  word-break: break-all;
+  padding: 8px 10px;
+  background: #f8fafc;
+  border-radius: 6px;
+  border: 1px solid #e2e8f0;
+}
+.url-dir-block {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid #e2e8f0;
 }
 .panel-title {
   padding: 0 12px;

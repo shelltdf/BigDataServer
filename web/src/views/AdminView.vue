@@ -1,84 +1,109 @@
 <template>
   <div class="panel">
-    <h1>项目管理</h1>
-    <p class="muted">以「项目」为单元；不同类型有独立管理页。项目配置保存在各自目录下的 <code>project.json</code>，便于复制迁移。</p>
+    <h1>{{ t('admin.title') }}</h1>
+    <p class="muted">{{ t('admin.subtitle') }}</p>
 
-    <p v-if="serverLoading" class="muted">加载服务器信息…</p>
-    <p v-else-if="serverError" class="error">{{ serverError }}</p>
-    <details v-else-if="serverInfo" class="server-details">
-      <summary class="server-summary">服务器配置</summary>
-      <div class="server-body">
-        <p class="muted sm">全局设置保存在下列路径（相对仓库根目录）；数据目录包含注册表与各项目目录。</p>
+    <div class="tabs" role="tablist">
+      <button
+        type="button"
+        role="tab"
+        :aria-selected="tab === 'projects'"
+        class="tab"
+        :class="{ active: tab === 'projects' }"
+        @click="tab = 'projects'"
+      >
+        {{ t('admin.tabProjects') }}
+      </button>
+      <button
+        type="button"
+        role="tab"
+        :aria-selected="tab === 'server'"
+        class="tab"
+        :class="{ active: tab === 'server' }"
+        @click="tab = 'server'"
+      >
+        {{ t('admin.tabServer') }}
+      </button>
+    </div>
+
+    <div v-show="tab === 'server'" class="tab-panel" role="tabpanel">
+      <p v-if="serverLoading" class="muted">{{ t('common.loading') }}</p>
+      <p v-else-if="serverError" class="error">{{ serverError }}</p>
+      <template v-else-if="serverInfo">
+        <p class="muted sm">{{ t('admin.serverPaths') }}</p>
         <dl class="paths">
           <div>
-            <dt>数据目录</dt>
+            <dt>{{ t('admin.dataDir') }}</dt>
             <dd>{{ relOr(serverInfo.dataDirectoryRelative, serverInfo.dataDirectory) }}</dd>
           </div>
           <div>
-            <dt>服务器配置文件</dt>
+            <dt>{{ t('admin.serverConfigFile') }}</dt>
             <dd>{{ relOr(serverInfo.serverConfigPathRelative, serverInfo.serverConfigPath) }}</dd>
           </div>
           <div>
-            <dt>项目注册表</dt>
+            <dt>{{ t('admin.registry') }}</dt>
             <dd>{{ relOr(serverInfo.registryPathRelative, serverInfo.registryPath) }}</dd>
           </div>
         </dl>
         <form class="inline-meta" @submit.prevent="onSaveServerMeta">
           <label>
-            说明（写入 server.json）
-            <input v-model="serverDescription" type="text" placeholder="可选备注" />
+            {{ t('admin.serverDesc') }}
+            <input v-model="serverDescription" type="text" :placeholder="t('admin.serverDescPlaceholder')" />
           </label>
-          <button type="submit" class="btn-save-meta" :disabled="savingServer">保存</button>
+          <button type="submit" class="btn-save-meta" :disabled="savingServer">{{ t('static.save') }}</button>
         </form>
         <p v-if="serverMetaMsg" class="muted">{{ serverMetaMsg }}</p>
-      </div>
-    </details>
+      </template>
+    </div>
 
-    <form class="form" @submit.prevent="onCreate">
-      <label>
-        名称
-        <input v-model="name" type="text" placeholder="例如 my-dataset" required />
-      </label>
-      <label>
-        类型
-        <select v-model="type">
-          <option value="static">静态服务</option>
-          <option value="gis">GIS 服务</option>
-        </select>
-      </label>
-      <button type="submit" :disabled="creating">创建项目</button>
-    </form>
-    <p v-if="formError" class="error">{{ formError }}</p>
+    <div v-show="tab === 'projects'" class="tab-panel" role="tabpanel">
+      <h2 class="section-title">{{ t('admin.createHeading') }}</h2>
+      <form class="form" @submit.prevent="onCreate">
+        <label>
+          {{ t('admin.name') }}
+          <input v-model="name" type="text" :placeholder="t('admin.namePlaceholder')" required />
+        </label>
+        <label>
+          {{ t('admin.type') }}
+          <select v-model="type">
+            <option value="static">{{ t('admin.typeStatic') }}</option>
+            <option value="gis">{{ t('admin.typeGis') }}</option>
+          </select>
+        </label>
+        <button type="submit" :disabled="creating">{{ t('admin.create') }}</button>
+      </form>
+      <p v-if="formError" class="error">{{ formError }}</p>
 
-    <p v-if="loading" class="muted">加载中…</p>
-    <p v-else-if="listError" class="error">{{ listError }}</p>
-    <table v-else>
-      <thead>
-        <tr>
-          <th>名称</th>
-          <th>类型</th>
-          <th>存储路径</th>
-          <th>配置文件</th>
-          <th>操作</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr v-for="p in projects" :key="p.id">
-          <td>{{ p.name }}</td>
-          <td>{{ typeLabel(p.type) }}</td>
-          <td class="path-cell">{{ p.storagePathRelative ?? p.storagePath }}</td>
-          <td class="path-cell muted">{{ p.configPathRelative ?? p.configPath }}</td>
-          <td>
-            <div class="row-actions">
-              <button type="button" @click="goManage(p)">管理</button>
-              <button type="button" class="btn-del" @click="openDeleteModal(p)">删除</button>
-            </div>
-          </td>
-        </tr>
-      </tbody>
-    </table>
-    <p v-if="!loading && projects.length === 0" class="muted">暂无项目，请先创建。</p>
-    <p v-if="actionMsg" class="muted">{{ actionMsg }}</p>
+      <p v-if="loading" class="muted">{{ t('admin.loadingList') }}</p>
+      <p v-else-if="listError" class="error">{{ listError }}</p>
+      <table v-else>
+        <thead>
+          <tr>
+            <th>{{ t('admin.thName') }}</th>
+            <th>{{ t('admin.thType') }}</th>
+            <th>{{ t('admin.thStorage') }}</th>
+            <th>{{ t('admin.thConfig') }}</th>
+            <th>{{ t('admin.thActions') }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="p in projects" :key="p.id">
+            <td>{{ p.name }}</td>
+            <td>{{ typeLabel(p.type) }}</td>
+            <td class="path-cell">{{ p.storagePathRelative ?? p.storagePath }}</td>
+            <td class="path-cell muted">{{ p.configPathRelative ?? p.configPath }}</td>
+            <td>
+              <div class="row-actions">
+                <button type="button" @click="goManage(p)">{{ t('admin.manage') }}</button>
+                <button type="button" class="btn-del" @click="openDeleteModal(p)">{{ t('admin.delete') }}</button>
+              </div>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      <p v-if="!loading && projects.length === 0" class="muted">{{ t('admin.empty') }}</p>
+      <p v-if="actionMsg" class="muted">{{ actionMsg }}</p>
+    </div>
 
     <div
       v-if="deleteModal"
@@ -89,17 +114,17 @@
       @click.self="deleteModal = null"
     >
       <div class="modal-box">
-        <h3 id="del-title" class="modal-title">确认删除项目</h3>
+        <h3 id="del-title" class="modal-title">{{ t('admin.deleteTitle') }}</h3>
         <p class="modal-text">
-          即将永久删除项目 <strong>「{{ deleteModal.name }}」</strong>（类型：{{
-            typeLabel(deleteModal.type)
-          }}）。
+          {{ t('admin.deleteIntro') }}
+          <strong>「{{ deleteModal.name }}」</strong>
+          （{{ t('admin.type') }}：{{ typeLabel(deleteModal.type) }}）
         </p>
-        <p class="modal-text warn">此操作会删除该项目的本地目录及其中所有文件，且<strong>不可恢复</strong>。</p>
+        <p class="modal-text warn">{{ t('admin.deleteWarn') }}</p>
         <p class="modal-path">{{ deleteModal.storagePathRelative ?? deleteModal.storagePath }}</p>
         <div class="modal-actions">
-          <button type="button" class="btn-cancel" @click="deleteModal = null">取消</button>
-          <button type="button" class="btn-confirm-del" @click="confirmDeleteProject">确认删除</button>
+          <button type="button" class="btn-cancel" @click="deleteModal = null">{{ t('admin.cancel') }}</button>
+          <button type="button" class="btn-confirm-del" @click="confirmDeleteProject">{{ t('admin.confirmDelete') }}</button>
         </div>
       </div>
     </div>
@@ -118,9 +143,14 @@ import {
   type Project,
   type ProjectType,
 } from '../api';
+import { useI18n } from '../i18n';
 
-function typeLabel(t: ProjectType): string {
-  return t === 'static' ? '静态服务' : 'GIS 服务';
+const { t } = useI18n();
+
+const tab = ref<'projects' | 'server'>('projects');
+
+function typeLabel(pt: ProjectType): string {
+  return pt === 'static' ? t('admin.typeStatic') : t('admin.typeGis');
 }
 
 function relOr(rel: string | undefined, abs: string): string {
@@ -158,7 +188,7 @@ async function loadServer() {
     serverInfo.value = await fetchServerInfo();
     serverDescription.value = serverInfo.value.serverConfig?.meta?.description ?? '';
   } catch (e) {
-    serverError.value = e instanceof Error ? e.message : '加载失败';
+    serverError.value = e instanceof Error ? e.message : t('dashboard.loadError');
   } finally {
     serverLoading.value = false;
   }
@@ -170,9 +200,9 @@ async function onSaveServerMeta() {
   try {
     const cfg = await patchServerMeta({ description: serverDescription.value });
     if (serverInfo.value) serverInfo.value = { ...serverInfo.value, serverConfig: cfg };
-    serverMetaMsg.value = '已保存服务器配置。';
+    serverMetaMsg.value = t('admin.serverSaved');
   } catch (e) {
-    serverMetaMsg.value = e instanceof Error ? e.message : '保存失败';
+    serverMetaMsg.value = e instanceof Error ? e.message : t('dashboard.loadError');
   } finally {
     savingServer.value = false;
   }
@@ -192,7 +222,7 @@ async function refresh() {
   try {
     projects.value = await fetchProjects();
   } catch (e) {
-    listError.value = e instanceof Error ? e.message : '加载失败';
+    listError.value = e instanceof Error ? e.message : t('dashboard.loadError');
   } finally {
     loading.value = false;
   }
@@ -206,7 +236,7 @@ async function onCreate() {
     name.value = '';
     await refresh();
   } catch (e) {
-    formError.value = e instanceof Error ? e.message : '创建失败';
+    formError.value = e instanceof Error ? e.message : t('dashboard.loadError');
   } finally {
     creating.value = false;
   }
@@ -224,9 +254,9 @@ async function confirmDeleteProject() {
   try {
     await deleteProject(p.id);
     await refresh();
-    actionMsg.value = `已删除项目「${p.name}」。`;
+    actionMsg.value = t('admin.deletedProject').replace(/\{name\}/g, p.name);
   } catch (e) {
-    actionMsg.value = e instanceof Error ? e.message : '删除失败';
+    actionMsg.value = e instanceof Error ? e.message : t('dashboard.loadError');
   }
 }
 
@@ -237,58 +267,45 @@ onMounted(() => {
 </script>
 
 <style scoped>
+.tabs {
+  display: flex;
+  gap: 0;
+  margin: 16px 0 0;
+  border-bottom: 2px solid #e2e8f0;
+}
+.tab {
+  font: inherit;
+  font-weight: 700;
+  padding: 10px 18px;
+  border: none;
+  background: transparent;
+  color: #64748b;
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -2px;
+}
+.tab:hover {
+  color: #0f172a;
+}
+.tab.active {
+  color: #0284c7;
+  border-bottom-color: #0284c7;
+}
+.tab-panel {
+  padding-top: 16px;
+}
+.section-title {
+  margin: 0 0 12px;
+  font-size: 16px;
+  font-weight: 700;
+  color: #334155;
+}
 .server-details {
   margin-bottom: 20px;
   border: 1px solid #cbd5e1;
   border-radius: 8px;
   background: #fafafa;
   padding: 0;
-}
-.server-summary {
-  cursor: pointer;
-  font-size: 15px;
-  font-weight: 800;
-  color: #0f172a;
-  padding: 12px 14px;
-  list-style: none;
-  user-select: none;
-}
-.server-summary::-webkit-details-marker {
-  display: none;
-}
-.server-summary::before {
-  content: '▸ ';
-  color: #64748b;
-  font-weight: 700;
-}
-.server-details[open] .server-summary::before {
-  content: '▾ ';
-}
-.server-body {
-  padding: 0 14px 14px;
-  border-top: 1px solid #e2e8f0;
-  background: #fff;
-}
-.server-body .muted.sm {
-  margin: 10px 0 8px;
-  font-size: 13px;
-}
-.btn-save-meta {
-  font: inherit;
-  font-weight: 700;
-  padding: 8px 16px;
-  border-radius: 6px;
-  border: 2px solid #0284c7;
-  background: #0ea5e9;
-  color: #fff;
-  cursor: pointer;
-}
-.btn-save-meta:hover:not(:disabled) {
-  background: #38bdf8;
-}
-.btn-save-meta:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
 }
 .paths {
   margin: 12px 0;
@@ -323,6 +340,23 @@ onMounted(() => {
   border-radius: 8px;
   border: 1px solid #cbd5e1;
   min-width: 280px;
+}
+.btn-save-meta {
+  font: inherit;
+  font-weight: 700;
+  padding: 8px 16px;
+  border-radius: 6px;
+  border: 2px solid #0284c7;
+  background: #0ea5e9;
+  color: #fff;
+  cursor: pointer;
+}
+.btn-save-meta:hover:not(:disabled) {
+  background: #38bdf8;
+}
+.btn-save-meta:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 .path-cell {
   font-size: 12px;
@@ -435,5 +469,12 @@ code {
 }
 .btn-confirm-del:hover {
   background: #ef4444;
+}
+.muted.sm {
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+.error {
+  color: #b91c1c;
 }
 </style>

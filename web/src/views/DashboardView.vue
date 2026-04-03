@@ -2,42 +2,41 @@
   <div class="dash">
     <header class="dash-head">
       <div>
-        <h1>服务器仪表盘</h1>
-        <p class="muted">实时监控与访问热力。右上角进入项目管理。</p>
+        <h1>{{ t('dashboard.title') }}</h1>
+        <p class="muted">{{ t('dashboard.subtitle') }}</p>
       </div>
       <div class="dash-controls">
         <label class="poll-label">
-          <span>刷新间隔</span>
+          <span>{{ t('dashboard.pollInterval') }}</span>
           <select v-model.number="pollMs" @change="persistPoll">
             <option v-for="o in pollOptions" :key="o" :value="o">{{ formatPollLabel(o) }}</option>
           </select>
         </label>
-        <button type="button" class="btn-refresh" :disabled="loading" @click="load">⟳ 立即刷新</button>
+        <button type="button" class="btn-refresh" :disabled="loading" @click="load">⟳ {{ t('dashboard.refreshNow') }}</button>
       </div>
     </header>
 
-    <p v-if="loading && !data" class="muted">加载中…</p>
+    <p v-if="loading && !data" class="muted">{{ t('dashboard.loading') }}</p>
     <p v-else-if="error" class="error">{{ error }}</p>
 
     <template v-else-if="data">
       <div v-if="data.degraded" class="degraded-banner" role="status">
-        当前 Node 进程<strong>未提供</strong> <code>/api/metrics/dashboard</code>（多为<strong>未重启服务</strong>或旧代码）。已用基础状态代替完整监控。请在仓库根目录重启：
-        <code>python run.py</code> 或 <code>cd server &amp;&amp; npm start</code>。
+        {{ t('dashboard.degraded') }}
       </div>
       <section class="cards">
         <article class="card card-accent">
           <div class="card-icon">◆</div>
           <div class="card-body">
-            <div class="card-label">CPU 使用率</div>
+            <div class="card-label">{{ t('dashboard.cpu') }}</div>
             <div class="card-value">{{ cpuMain }}%</div>
-            <div class="card-sub">{{ data.cpu?.cores ?? '—' }} 核</div>
+            <div class="card-sub">{{ data.cpu?.cores ?? '—' }} {{ t('dashboard.cores') }}</div>
             <div v-if="data.cpu?.perCore?.length" class="core-bars">
               <span
                 v-for="(c, i) in data.cpu.perCore"
                 :key="i"
                 class="core-bar"
                 :style="{ height: `${Math.min(100, c)}%` }"
-                :title="`核心 ${i + 1}: ${c}%`"
+                :title="coreTitle(i, c)"
               />
             </div>
           </div>
@@ -46,7 +45,7 @@
         <article class="card card-mem">
           <div class="card-icon">▤</div>
           <div class="card-body">
-            <div class="card-label">内存</div>
+            <div class="card-label">{{ t('dashboard.memory') }}</div>
             <div class="card-value">{{ memPct }}%</div>
             <div class="card-sub">{{ formatBytes(data.memory?.used) }} / {{ formatBytes(data.memory?.total) }}</div>
             <div class="mem-bar">
@@ -58,7 +57,7 @@
         <article class="card card-disk">
           <div class="card-icon">◉</div>
           <div class="card-body">
-            <div class="card-label">磁盘（主卷）</div>
+            <div class="card-label">{{ t('dashboard.disk') }}</div>
             <div class="card-value">{{ diskPct }}%</div>
             <div class="card-sub">{{ data.disk?.mount || '—' }}</div>
             <div class="mem-bar disk">
@@ -70,7 +69,7 @@
         <article class="card card-net">
           <div class="card-icon">⇅</div>
           <div class="card-body">
-            <div class="card-label">网络吞吐</div>
+            <div class="card-label">{{ t('dashboard.netThroughput') }}</div>
             <div class="net-row">
               <span class="net-tag down">↓</span>
               <span>{{ formatRate(data.network?.rxBytesPerSec) }}</span>
@@ -85,12 +84,12 @@
         <article class="card card-http">
           <div class="card-icon">◎</div>
           <div class="card-body">
-            <div class="card-label">本服务 HTTP</div>
+            <div class="card-label">{{ t('dashboard.httpService') }}</div>
             <div class="card-value">{{ data.http?.activeConnections ?? 0 }}</div>
-            <div class="card-sub">活跃连接</div>
+            <div class="card-sub">{{ t('dashboard.activeConns') }}</div>
             <div class="mini-stat">
-              <span>累计下行 {{ formatBytes(data.http?.totalBytesIn) }}</span>
-              <span>累计上行 {{ formatBytes(data.http?.totalBytesOut) }}</span>
+              <span>{{ t('dashboard.bytesIn') }} {{ formatBytes(data.http?.totalBytesIn) }}</span>
+              <span>{{ t('dashboard.bytesOut') }} {{ formatBytes(data.http?.totalBytesOut) }}</span>
             </div>
           </div>
         </article>
@@ -98,30 +97,30 @@
         <article class="card card-gpu">
           <div class="card-icon">▣</div>
           <div class="card-body">
-            <div class="card-label">GPU</div>
+            <div class="card-label">{{ t('dashboard.gpu') }}</div>
             <template v-if="data.gpu?.length">
               <div v-for="(g, i) in data.gpu" :key="i" class="gpu-line">
                 <div class="gpu-name">{{ g.model || g.vendor || 'GPU' }}</div>
                 <div class="gpu-meta">
-                  <span v-if="g.vram != null">显存 {{ g.vram }} MB</span>
-                  <span v-if="g.utilizationGpu != null">占用 {{ g.utilizationGpu }}%</span>
-                  <span v-if="g.vram == null && g.utilizationGpu == null" class="muted">无利用率数据</span>
+                  <span v-if="g.vram != null">{{ t('dashboard.vram').replace('{n}', String(g.vram)) }}</span>
+                  <span v-if="g.utilizationGpu != null">{{ t('dashboard.gpuUtil').replace('{n}', String(g.utilizationGpu)) }}</span>
+                  <span v-if="g.vram == null && g.utilizationGpu == null" class="muted">{{ t('dashboard.gpuNone') }}</span>
                 </div>
               </div>
             </template>
-            <div v-else class="card-sub muted">未检测到或未暴露 GPU 信息</div>
+            <div v-else class="card-sub muted">{{ t('dashboard.gpuNone') }}</div>
           </div>
         </article>
 
         <article class="card card-meta">
           <div class="card-icon">◇</div>
           <div class="card-body">
-            <div class="card-label">运行信息</div>
+            <div class="card-label">{{ t('dashboard.runInfo') }}</div>
             <div class="meta-grid">
-              <span>版本</span><strong>{{ data.version }}</strong>
-              <span>项目数</span><strong>{{ data.projectCount }}</strong>
-              <span>运行时间</span><strong>{{ formatUptime(data.uptimeSeconds) }}</strong>
-              <span>时间</span><strong class="sm">{{ formattedTime }}</strong>
+              <span>{{ t('dashboard.version') }}</span><strong>{{ data.version }}</strong>
+              <span>{{ t('dashboard.projectCount') }}</span><strong>{{ data.projectCount }}</strong>
+              <span>{{ t('dashboard.uptime') }}</span><strong>{{ formatUptime(data.uptimeSeconds) }}</strong>
+              <span>{{ t('dashboard.time') }}</span><strong class="sm">{{ formattedTime }}</strong>
             </div>
           </div>
         </article>
@@ -129,10 +128,10 @@
         <article class="card card-total-net">
           <div class="card-icon">∑</div>
           <div class="card-body">
-            <div class="card-label">系统网络累计</div>
+            <div class="card-label">{{ t('dashboard.sysNetTotal') }}</div>
             <div class="mini-stat col">
-              <span>接收 {{ formatBytes(data.network?.rxBytesTotal) }}</span>
-              <span>发送 {{ formatBytes(data.network?.txBytesTotal) }}</span>
+              <span>{{ t('dashboard.rx') }} {{ formatBytes(data.network?.rxBytesTotal) }}</span>
+              <span>{{ t('dashboard.tx') }} {{ formatBytes(data.network?.txBytesTotal) }}</span>
             </div>
           </div>
         </article>
@@ -140,12 +139,12 @@
 
       <section class="heat-section">
         <div class="heat-head">
-          <h2>页面访问热力</h2>
-          <p class="muted sm">按小时统计近 7 天页面 GET 请求（不含 <code>/api/*</code> 轮询）。颜色越深访问越多。</p>
+          <h2>{{ t('dashboard.heatTitle') }}</h2>
+          <p class="muted sm">{{ t('dashboard.heatHint') }}</p>
         </div>
         <div class="heat-wrap">
           <div class="heat-y-labels">
-            <div v-for="(lab, i) in data.heatmap.rowLabels" :key="i" class="y-lab">{{ lab }}</div>
+            <div v-for="(lab, i) in heatRowLabels" :key="i" class="y-lab">{{ lab }}</div>
           </div>
           <div class="heat-main">
             <div class="heat-x-labels">
@@ -158,40 +157,47 @@
                   :key="ci"
                   class="heat-cell"
                   :style="cellStyle(cell, data.heatmap.max)"
-                  :title="`第 ${ri + 1} 天 ${ci} 时：${cell} 次`"
+                  :title="heatCellTitle(ri, ci, cell)"
                 />
               </div>
             </div>
           </div>
         </div>
         <div class="heat-legend">
-          <span>少</span>
+          <span>{{ t('dashboard.heatLegendLow') }}</span>
           <div class="legend-gradient" />
-          <span>多</span>
+          <span>{{ t('dashboard.heatLegendHigh') }}</span>
         </div>
       </section>
 
       <section v-if="data.geoHeatmap" class="geo-section">
         <div class="heat-head">
-          <h2>访问地区分布</h2>
+          <h2>{{ t('dashboard.geoTitle') }}</h2>
           <p class="muted sm">
-            按访客 IP 推断的国家/地区聚合（近累计）。需服务端启用 geoip；内网或未知 IP 可能记为「未知」。
-            <template v-if="geoTotal">共 {{ geoTotal }} 次可解析访问。</template>
+            {{ t('dashboard.geoHint') }}
+            <template v-if="geoTotal">{{ t('dashboard.geoTotal').replace('{n}', String(geoTotal)) }}</template>
           </p>
         </div>
-        <div v-if="!data.geoHeatmap.rows.length" class="geo-empty muted">暂无地区数据</div>
-        <ul v-else class="geo-bars">
-          <li v-for="(row, i) in data.geoHeatmap.rows" :key="row.code + i" class="geo-row">
-            <span class="geo-label" :title="row.code">{{ row.label }}</span>
-            <div class="geo-track">
-              <div
-                class="geo-fill"
-                :style="{ width: geoBarWidth(row.count, data.geoHeatmap.max) }"
-              />
-            </div>
-            <span class="geo-count">{{ row.count }}</span>
-          </li>
-        </ul>
+        <div v-if="!data.geoHeatmap.rows.length" class="geo-empty muted">{{ t('dashboard.geoEmpty') }}</div>
+        <template v-else>
+          <GeoWorldHeatmap
+            :rows="data.geoHeatmap.rows"
+            :max="data.geoHeatmap.max"
+            :hint="t('dashboard.geoMapHint')"
+          />
+          <ul class="geo-bars">
+            <li v-for="(row, i) in data.geoHeatmap.rows" :key="row.code + i" class="geo-row">
+              <span class="geo-label" :title="row.code">{{ row.label }}</span>
+              <div class="geo-track">
+                <div
+                  class="geo-fill"
+                  :style="{ width: geoBarWidth(row.count, data.geoHeatmap.max) }"
+                />
+              </div>
+              <span class="geo-count">{{ row.count }}</span>
+            </li>
+          </ul>
+        </template>
       </section>
     </template>
   </div>
@@ -200,6 +206,10 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { fetchDashboardMetrics, type DashboardMetrics } from '../api';
+import GeoWorldHeatmap from '../components/GeoWorldHeatmap.vue';
+import { useI18n } from '../i18n';
+
+const { t, isZh, locale } = useI18n();
 
 const POLL_KEY = 'bigdata_dashboard_poll_ms';
 const pollOptions = [1000, 2000, 5000, 10000, 30000, 60000];
@@ -256,6 +266,34 @@ const diskPct = computed(() => {
 
 const geoTotal = computed(() => data.value?.geoHeatmap?.total ?? 0);
 
+/** 按界面语言生成本周日期标签（不依赖服务端中文星期） */
+const heatRowLabels = computed(() => {
+  const matrix = data.value?.heatmap?.matrix;
+  const rows = matrix?.length ?? 7;
+  const loc = locale.value === 'zh' ? 'zh-CN' : 'en-US';
+  const labels: string[] = [];
+  for (let row = 0; row < rows; row++) {
+    const d = new Date();
+    d.setHours(0, 0, 0, 0);
+    d.setDate(d.getDate() - (rows - 1 - row));
+    labels.push(
+      d.toLocaleDateString(loc, { month: 'numeric', day: 'numeric', weekday: 'short' })
+    );
+  }
+  return labels;
+});
+
+function coreTitle(i: number, c: number) {
+  return t('dashboard.coreTitle').replace('{n}', String(i + 1)).replace('{p}', String(c));
+}
+
+function heatCellTitle(ri: number, ci: number, n: number) {
+  return t('dashboard.heatCellTitle')
+    .replace('{day}', String(ri + 1))
+    .replace('{hour}', String(ci))
+    .replace('{n}', String(n));
+}
+
 function geoBarWidth(count: number, max: number) {
   const m = max > 0 ? max : 1;
   return `${Math.min(100, Math.round((count / m) * 1000) / 10)}%`;
@@ -293,16 +331,22 @@ function formatUptime(sec: number | undefined) {
   const h = Math.floor((sec % 86400) / 3600);
   const m = Math.floor((sec % 3600) / 60);
   const s = sec % 60;
-  if (d > 0) return `${d}天 ${h}时 ${m}分`;
-  if (h > 0) return `${h}时 ${m}分 ${s}秒`;
-  if (m > 0) return `${m}分 ${s}秒`;
-  return `${s}秒`;
+  if (isZh.value) {
+    if (d > 0) return `${d}天 ${h}时 ${m}分`;
+    if (h > 0) return `${h}时 ${m}分 ${s}秒`;
+    if (m > 0) return `${m}分 ${s}秒`;
+    return `${s}秒`;
+  }
+  if (d > 0) return `${d}d ${h}h ${m}m`;
+  if (h > 0) return `${h}h ${m}m ${s}s`;
+  if (m > 0) return `${m}m ${s}s`;
+  return `${s}s`;
 }
 
 function formatPollLabel(ms: number): string {
-  if (ms < 1000) return `${ms} ms`;
-  if (ms % 1000 === 0) return `${ms / 1000} 秒`;
-  return `${ms / 1000} 秒`;
+  if (ms < 1000) return `${ms} ${t('dashboard.ms')}`;
+  if (ms % 1000 === 0) return `${ms / 1000} ${t('dashboard.sec')}`;
+  return `${ms / 1000} ${t('dashboard.sec')}`;
 }
 
 async function load() {
@@ -312,7 +356,7 @@ async function load() {
   try {
     data.value = await fetchDashboardMetrics();
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '加载失败';
+    error.value = e instanceof Error ? e.message : t('dashboard.loadError');
   } finally {
     loading.value = false;
   }

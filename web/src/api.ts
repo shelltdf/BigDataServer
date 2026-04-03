@@ -141,9 +141,7 @@ function buildDegradedDashboard(s: StatusPayload): DashboardMetrics {
     const d = new Date();
     d.setHours(0, 0, 0, 0);
     d.setDate(d.getDate() - (6 - row));
-    rowLabels.push(
-      `${d.getMonth() + 1}/${d.getDate()} ${['日', '一', '二', '三', '四', '五', '六'][d.getDay()]}`
-    );
+    rowLabels.push(`${d.getMonth() + 1}/${d.getDate()}`);
   }
   return {
     ...s,
@@ -365,4 +363,114 @@ export function uploadFilesWithProgress(
     }
     xhr.send(fd);
   });
+}
+
+async function readResponseBodyWithProgress(
+  res: Response,
+  onProgress?: (percent: number, loaded: number, total: number) => void
+): Promise<Blob> {
+  const lenHeader = res.headers.get('Content-Length');
+  const total = lenHeader ? Number(lenHeader) : 0;
+  const body = res.body;
+  if (!body) return res.blob();
+  const reader = body.getReader();
+  const chunks: BlobPart[] = [];
+  let loaded = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      chunks.push(value);
+      loaded += value.length;
+      if (onProgress && total > 0) {
+        onProgress(Math.min(99, Math.round((100 * loaded) / total)), loaded, total);
+      }
+    }
+  }
+  if (onProgress && total > 0) onProgress(100, total, total);
+  else if (onProgress) onProgress(100, loaded, loaded);
+  return new Blob(chunks);
+}
+
+/**
+ * GET 下载为 Blob，并报告进度（依赖 Content-Length；无长度时仅在结束时完成）。
+ * 单文件静态资源可走 HTTP Range 断点续传（由浏览器/下载器发起）。
+ */
+export function downloadBlobWithProgress(
+  url: string,
+  onProgress?: (percent: number, loaded: number, total: number) => void
+): Promise<Blob> {
+  return fetch(url, { credentials: 'same-origin' }).then(async (res) => {
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return readResponseBodyWithProgress(res, onProgress);
+  });
+}
+
+/** 将选中路径打成 zip 下载（可含目录）。 */
+export async function downloadProjectZipBlob(
+  projectId: string,
+  paths: string[],
+  onProgress?: (percent: number, loaded: number, total: number) => void
+): Promise<Blob> {
+  const res = await fetch(`/api/projects/${projectId}/fs/zip`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ paths }),
+    credentials: 'same-origin',
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(text.slice(0, 200) || `zip ${res.status}`);
+  }
+  return readResponseBodyWithProgress(res, onProgress);
+}
+
+const DEFAULT_CHUNK_SIZE = 512 * 1024;
+const CHUNK_UPLOAD_THRESHOLD = 3 * 1024 * 1024;
+
+export function shouldUseChunkUpload(file: File): boolean {
+  return file.size >= CHUNK_UPLOAD_THRESHOLD;
+}
+
+/**
+ * 分片上传单文件（支持断点续传会话：请按顺序传 chunk；失败可重试同一 uploadId 从下一 chunk 重传，当前服务端仅内存会话）。
+ */
+export async function uploadFileInChunks(
+  projectId: string,
+  file: File,
+  relativeDir: string,
+  onProgress?: (percent: number, loaded: number, total: number) => void,
+  chunkSize: number = DEFAULT_CHUNK_SIZE
+): Promise<{ relative: string }> {
+  const total = file.size;
+  const totalChunks = Math.max(1, Math.ceil(total / chunkSize));
+  let uploadId = '';
+  let loaded = 0;
+  for (let i = 0; i < totalChunks; i++) {
+    const slice = file.slice(i * chunkSize, Math.min((i + 1) * chunkSize, total));
+    const fd = new FormData();
+    fd.append('chunk', slice, 'chunk');
+    fd.append('chunkIndex', String(i));
+    fd.append('totalChunks', String(totalChunks));
+    fd.append('fileName', file.name);
+    fd.append('relativeDir', relativeDir);
+    if (uploadId) fd.append('uploadId', uploadId);
+    const res = await fetch(`/api/projects/${projectId}/fs/upload-chunk`, {
+      method: 'POST',
+      body: fd,
+      credentials: 'same-origin',
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      uploadId?: string;
+      done?: boolean;
+      relative?: string;
+      error?: string;
+    };
+    if (!res.ok) throw new Error(data.error || `chunk ${res.status}`);
+    if (data.uploadId) uploadId = data.uploadId;
+    loaded = Math.min(total, (i + 1) * chunkSize);
+    if (onProgress) onProgress(Math.round((100 * loaded) / Math.max(1, total)), loaded, total);
+    if (data.done && data.relative != null) return { relative: data.relative };
+  }
+  throw new Error('chunk upload incomplete');
 }

@@ -1,9 +1,11 @@
 const path = require('path');
+const crypto = require('crypto');
 const fs = require('fs/promises');
 const fssync = require('fs');
 const express = require('express');
 const cors = require('cors');
 const multer = require('multer');
+const archiver = require('archiver');
 
 const registry = require('./registry');
 const projectFs = require('./projectFs');
@@ -16,6 +18,8 @@ const REPO_ROOT = path.join(__dirname, '..', '..');
 const DATA_DIR = path.join(__dirname, '..', 'data');
 /** Multipart 先落盘到此目录再移到项目路径，避免 memoryStorage 大文件拖垮进程 */
 const UPLOAD_TMP_DIR = path.join(DATA_DIR, 'tmp', 'upload-tmp');
+const CHUNK_UPLOAD_DIR = path.join(DATA_DIR, 'tmp', 'chunk-upload');
+const { addPathsToArchive } = require('./projectZip');
 const WEB_DIST = path.join(REPO_ROOT, 'web', 'dist');
 
 const app = express();
@@ -383,6 +387,179 @@ app.post('/api/projects/:id/upload', uploadMany.array('files', 500), async (req,
   }
 });
 
+/** 分片上传会话：uploadId -> { sessionPath, lastIndex, totalChunks, fileName, relativeDir, projectId } */
+const chunkSessions = new Map();
+
+const chunkMulter = multer({
+  storage: multer.diskStorage({
+    destination(req, file, cb) {
+      try {
+        fssync.mkdirSync(CHUNK_UPLOAD_DIR, { recursive: true });
+      } catch (e) {
+        return cb(e);
+      }
+      cb(null, CHUNK_UPLOAD_DIR);
+    },
+    filename(req, file, cb) {
+      cb(null, `chunk-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`);
+    },
+  }),
+  limits: { fileSize: 16 * 1024 * 1024 },
+});
+
+app.post('/api/projects/:id/fs/zip', async (req, res) => {
+  try {
+    const project = await registry.getProject(DATA_DIR, req.params.id);
+    if (!project) return jsonError(res, 404, 'project not found', 'NOT_FOUND');
+    if (project.type !== 'static') {
+      return jsonError(res, 400, 'not a static project', 'VALIDATION');
+    }
+    const paths = req.body?.paths;
+    if (!Array.isArray(paths) || paths.length === 0) {
+      return jsonError(res, 400, 'paths required', 'VALIDATION');
+    }
+    const projectRoot = path.join(DATA_DIR, 'projects', project.id);
+    const archive = archiver('zip', { zlib: { level: 6 } });
+    archive.on('error', (err) => {
+      if (!res.headersSent) jsonError(res, 500, err.message || 'zip error', 'INTERNAL');
+    });
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', 'attachment; filename="download.zip"');
+    archive.pipe(res);
+    await addPathsToArchive(archive, projectRoot, paths);
+    await archive.finalize();
+  } catch (e) {
+    if (!res.headersSent) jsonError(res, 500, e.message || 'internal error', 'INTERNAL');
+  }
+});
+
+app.post('/api/projects/:id/fs/upload-chunk', chunkMulter.single('chunk'), async (req, res) => {
+  try {
+    const project = await registry.getProject(DATA_DIR, req.params.id);
+    if (!project) {
+      if (req.file?.path) await fs.unlink(req.file.path).catch(() => {});
+      return jsonError(res, 404, 'project not found', 'NOT_FOUND');
+    }
+    if (project.type !== 'static') {
+      if (req.file?.path) await fs.unlink(req.file.path).catch(() => {});
+      return jsonError(res, 400, 'not a static project', 'VALIDATION');
+    }
+    const file = req.file;
+    if (!file) return jsonError(res, 400, 'chunk required', 'VALIDATION');
+    const chunkIndex = Number(req.body.chunkIndex);
+    const totalChunks = Number(req.body.totalChunks);
+    const fileName = String(req.body.fileName || '').trim();
+    const relativeDirRaw = String(req.body.relativeDir || '');
+    let uploadId = String(req.body.uploadId || '').trim();
+
+    if (!fileName || /[/\\]/.test(fileName) || fileName === '.' || fileName === '..') {
+      await fs.unlink(file.path).catch(() => {});
+      return jsonError(res, 400, 'invalid fileName', 'VALIDATION');
+    }
+    if (!Number.isFinite(chunkIndex) || chunkIndex < 0 || !Number.isFinite(totalChunks) || totalChunks < 1) {
+      await fs.unlink(file.path).catch(() => {});
+      return jsonError(res, 400, 'invalid chunk range', 'VALIDATION');
+    }
+    if (chunkIndex >= totalChunks) {
+      await fs.unlink(file.path).catch(() => {});
+      return jsonError(res, 400, 'chunkIndex out of range', 'VALIDATION');
+    }
+
+    const projectRoot = path.join(DATA_DIR, 'projects', project.id);
+    const destDir = projectFs.safeResolveUnder(projectRoot, relativeDirRaw);
+    if (!destDir) {
+      await fs.unlink(file.path).catch(() => {});
+      return jsonError(res, 400, 'invalid path', 'VALIDATION');
+    }
+    let st;
+    try {
+      st = await fs.stat(destDir);
+    } catch {
+      await fs.unlink(file.path).catch(() => {});
+      return jsonError(res, 400, 'target not found', 'VALIDATION');
+    }
+    if (!st.isDirectory()) {
+      await fs.unlink(file.path).catch(() => {});
+      return jsonError(res, 400, 'not a directory', 'VALIDATION');
+    }
+
+    const chunkBuf = await fs.readFile(file.path);
+    await fs.unlink(file.path).catch(() => {});
+
+    if (chunkIndex === 0) {
+      uploadId = crypto.randomUUID();
+      fssync.mkdirSync(CHUNK_UPLOAD_DIR, { recursive: true });
+      const sessionPath = path.join(CHUNK_UPLOAD_DIR, `${uploadId}.part`);
+      await fs.writeFile(sessionPath, chunkBuf);
+      chunkSessions.set(uploadId, {
+        sessionPath,
+        lastIndex: 0,
+        totalChunks,
+        fileName,
+        relativeDir: relativeDirRaw,
+        projectId: project.id,
+      });
+      if (totalChunks === 1) {
+        const dest = path.resolve(path.join(destDir, fileName));
+        const relUnder = path.relative(path.resolve(destDir), dest);
+        if (relUnder.startsWith('..') || path.isAbsolute(relUnder)) {
+          await fs.unlink(sessionPath).catch(() => {});
+          chunkSessions.delete(uploadId);
+          return jsonError(res, 400, 'path escapes', 'VALIDATION');
+        }
+        await fs.rename(sessionPath, dest);
+        chunkSessions.delete(uploadId);
+        return res.json({
+          done: true,
+          uploadId,
+          relative: path.relative(projectRoot, dest).replace(/\\/g, '/'),
+        });
+      }
+      return res.json({ uploadId, done: false, received: 1, total: totalChunks });
+    }
+
+    const sess = chunkSessions.get(uploadId);
+    if (!sess || sess.projectId !== project.id) {
+      return jsonError(res, 400, 'invalid uploadId', 'VALIDATION');
+    }
+    if (fileName !== sess.fileName || relativeDirRaw !== sess.relativeDir) {
+      return jsonError(res, 400, 'metadata mismatch', 'VALIDATION');
+    }
+    if (chunkIndex !== sess.lastIndex + 1) {
+      return jsonError(res, 400, 'chunk out of order', 'VALIDATION');
+    }
+    await fs.appendFile(sess.sessionPath, chunkBuf);
+    sess.lastIndex = chunkIndex;
+
+    if (chunkIndex === totalChunks - 1) {
+      const destDirResolved = path.resolve(destDir);
+      const dest = path.resolve(path.join(destDirResolved, sess.fileName));
+      const relUnder = path.relative(destDirResolved, dest);
+      if (relUnder.startsWith('..') || path.isAbsolute(relUnder)) {
+        await fs.unlink(sess.sessionPath).catch(() => {});
+        chunkSessions.delete(uploadId);
+        return jsonError(res, 400, 'path escapes', 'VALIDATION');
+      }
+      try {
+        await fs.rename(sess.sessionPath, dest);
+      } catch (e) {
+        await fs.unlink(sess.sessionPath).catch(() => {});
+        chunkSessions.delete(uploadId);
+        throw e;
+      }
+      chunkSessions.delete(uploadId);
+      return res.json({
+        done: true,
+        uploadId,
+        relative: path.relative(projectRoot, dest).replace(/\\/g, '/'),
+      });
+    }
+    return res.json({ uploadId, done: false, received: chunkIndex + 1, total: totalChunks });
+  } catch (e) {
+    jsonError(res, 500, e.message || 'internal error', 'INTERNAL');
+  }
+});
+
 app.use((err, req, res, next) => {
   if (err instanceof multer.MulterError) {
     return jsonError(res, 400, err.message || 'upload error', 'MULTER');
@@ -410,11 +587,34 @@ app.get(/^\/static\/([^/]+)\/(.*)$/, async (req, res) => {
     const projectRoot = path.join(DATA_DIR, 'projects', project.id);
     const target = safeResolveUnder(projectRoot, rest);
     if (!target) return jsonError(res, 403, 'forbidden', 'FORBIDDEN');
-    res.sendFile(target, async (err) => {
-      if (err) {
-        if (!res.headersSent) jsonError(res, 404, 'not found', 'NOT_FOUND');
+    const mimeByExt = {
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.jfif': 'image/jpeg',
+      '.pjpeg': 'image/jpeg',
+      '.png': 'image/png',
+      '.gif': 'image/gif',
+      '.webp': 'image/webp',
+      '.svg': 'image/svg+xml',
+      '.bmp': 'image/bmp',
+      '.ico': 'image/x-icon',
+    };
+    res.sendFile(
+      target,
+      {
+        acceptRanges: true,
+        maxAge: 0,
+        setHeaders: (r, filePath) => {
+          const ext = path.extname(filePath).toLowerCase();
+          if (mimeByExt[ext]) r.setHeader('Content-Type', mimeByExt[ext]);
+        },
+      },
+      async (err) => {
+        if (err) {
+          if (!res.headersSent) jsonError(res, 404, 'not found', 'NOT_FOUND');
+        }
       }
-    });
+    );
   } catch (e) {
     jsonError(res, 500, e.message || 'internal error', 'INTERNAL');
   }

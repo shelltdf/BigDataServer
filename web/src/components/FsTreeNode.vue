@@ -9,7 +9,7 @@
         @contextmenu.prevent="$emit('contextmenu', node, $event)"
       >
         <button
-          v-if="node.kind === 'directory'"
+          v-if="showDirToggle(node)"
           type="button"
           class="tw-toggle"
           :aria-expanded="node.expanded"
@@ -63,6 +63,13 @@ defineEmits<{
   activate: [node: TreeNode];
   contextmenu: [node: TreeNode, ev: MouseEvent];
 }>();
+
+/** 未加载时可展开；已加载且无任何子文件夹则不显示展开（叶子目录） */
+function showDirToggle(node: TreeNode): boolean {
+  if (node.kind !== 'directory') return false;
+  if (!node.loaded) return true;
+  return !!(node.children && node.children.length > 0);
+}
 </script>
 
 <style scoped>
@@ -72,9 +79,9 @@ defineEmits<{
   padding: 0;
 }
 .tree-ul.nested {
-  margin-left: 4px;
-  padding-left: 10px;
-  border-left: 1px solid #e2e8f0;
+  margin-left: 0;
+  padding-left: 18px;
+  border-left: 1px solid #cbd5e1;
 }
 .tree-li {
   margin: 0;

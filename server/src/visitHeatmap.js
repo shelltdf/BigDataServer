@@ -108,9 +108,7 @@ function getHeatmap() {
     const d = new Date();
     d.setHours(0, 0, 0, 0);
     d.setDate(d.getDate() - (6 - row));
-    rowLabels.push(
-      `${d.getMonth() + 1}/${d.getDate()} ${['日', '一', '二', '三', '四', '五', '六'][d.getDay()]}`
-    );
+    rowLabels.push(`${d.getMonth() + 1}/${d.getDate()}`);
   }
   return {
     matrix,

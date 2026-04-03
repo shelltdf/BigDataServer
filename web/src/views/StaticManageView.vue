@@ -7,32 +7,58 @@
     <p v-if="loading" class="muted">{{ t('common.loading') }}</p>
     <p v-else-if="error" class="error">{{ error }}</p>
     <template v-else-if="project">
-      <p class="muted">{{ t('static.public') }} <code>{{ publicBase }}</code></p>
+      <div class="tabs" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          :aria-selected="tab === 'files'"
+          class="tab"
+          :class="{ active: tab === 'files' }"
+          @click="tab = 'files'"
+        >
+          {{ t('static.tabFiles') }}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          :aria-selected="tab === 'settings'"
+          class="tab"
+          :class="{ active: tab === 'settings' }"
+          @click="tab = 'settings'"
+        >
+          {{ t('static.tabSettings') }}
+        </button>
+      </div>
 
-      <dl class="paths">
-        <div>
-          <dt>{{ t('static.storage') }}</dt>
-          <dd>{{ project.storagePath }}</dd>
-        </div>
-        <div>
-          <dt>{{ t('static.config') }}</dt>
-          <dd>{{ project.configPath }}</dd>
-        </div>
-      </dl>
+      <div v-show="tab === 'settings'" class="tab-panel" role="tabpanel">
+        <p class="muted">{{ t('static.public') }} <code>{{ publicBase }}</code></p>
 
-      <h2>{{ t('static.settings') }}</h2>
-      <form class="form" @submit.prevent="onSave">
-        <label>
-          {{ t('static.defaultDoc') }}
-          <input v-model="defaultDocument" type="text" placeholder="index.html" />
-        </label>
-        <button type="submit" :disabled="saving">{{ t('static.save') }}</button>
-      </form>
-      <p v-if="saveMsg" class="muted">{{ saveMsg }}</p>
+        <dl class="paths">
+          <div>
+            <dt>{{ t('static.storage') }}</dt>
+            <dd>{{ project.storagePath }}</dd>
+          </div>
+          <div>
+            <dt>{{ t('static.config') }}</dt>
+            <dd>{{ project.configPath }}</dd>
+          </div>
+        </dl>
 
-      <h2>{{ t('static.files') }}</h2>
-      <p class="muted sm">{{ t('static.filesHint') }}</p>
-      <FileExplorer :project-id="project.id" />
+        <h2>{{ t('static.settings') }}</h2>
+        <form class="form" @submit.prevent="onSave">
+          <label>
+            {{ t('static.defaultDoc') }}
+            <input v-model="defaultDocument" type="text" placeholder="index.html" />
+          </label>
+          <button type="submit" :disabled="saving">{{ t('static.save') }}</button>
+        </form>
+        <p v-if="saveMsg" class="muted">{{ saveMsg }}</p>
+      </div>
+
+      <div v-show="tab === 'files'" class="tab-panel" role="tabpanel">
+        <p class="muted sm">{{ t('static.filesHint') }}</p>
+        <FileExplorer :project-id="project.id" :storage-path="project.storagePath" />
+      </div>
     </template>
   </div>
 </template>
@@ -45,6 +71,8 @@ import { fetchProject, patchProject, type Project } from '../api';
 import { useI18n } from '../i18n';
 
 const { t } = useI18n();
+
+const tab = ref<'files' | 'settings'>('files');
 
 const route = useRoute();
 const id = computed(() => String(route.params.id || ''));
@@ -81,7 +109,7 @@ async function load() {
     project.value = p;
     defaultDocument.value = p.settings?.static?.defaultDocument ?? 'index.html';
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '加载失败';
+    error.value = e instanceof Error ? e.message : t('dashboard.loadError');
     project.value = null;
   } finally {
     loading.value = false;
@@ -99,7 +127,7 @@ async function onSave() {
     project.value = updated;
     saveMsg.value = t('static.saved');
   } catch (e) {
-    saveMsg.value = e instanceof Error ? e.message : '保存失败';
+    saveMsg.value = e instanceof Error ? e.message : t('dashboard.loadError');
   } finally {
     saving.value = false;
   }
@@ -114,6 +142,33 @@ onMounted(load);
 }
 .back a {
   color: #0ea5e9;
+}
+.tabs {
+  display: flex;
+  gap: 0;
+  margin: 16px 0 0;
+  border-bottom: 2px solid #e2e8f0;
+}
+.tab {
+  font: inherit;
+  font-weight: 700;
+  padding: 10px 18px;
+  border: none;
+  background: transparent;
+  color: #64748b;
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -2px;
+}
+.tab:hover {
+  color: #0f172a;
+}
+.tab.active {
+  color: #0284c7;
+  border-bottom-color: #0284c7;
+}
+.tab-panel {
+  padding-top: 16px;
 }
 .paths {
   margin: 16px 0;
@@ -142,5 +197,8 @@ code {
 .muted.sm {
   font-size: 13px;
   margin-bottom: 10px;
+}
+.error {
+  color: #b91c1c;
 }
 </style>
