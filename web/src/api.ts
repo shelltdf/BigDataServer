@@ -333,6 +333,22 @@ export async function postGisPyramidGenerate(projectId: string, layerId: string)
 }
 
 /** 瓦片预热任务状态（GET /gis/tile-cache/warm/status） */
+export interface GisTileWarmStats {
+  cacheHits: number;
+  cacheReadMs: number;
+  renderedCount: number;
+  osmMs: number;
+  geotiffMs: number;
+  pngEncodeMs: number;
+  diskWriteMs: number;
+}
+
+export interface GisTileWarmBottleneck {
+  key: string;
+  avgMs: number;
+  breakdown: { osm: number; geotiff: number; pngEncode: number; disk: number } | null;
+}
+
 export interface GisTileWarmStatus {
   active: boolean;
   cancelled?: boolean;
@@ -341,25 +357,41 @@ export interface GisTileWarmStatus {
   minZ?: number;
   maxZ?: number;
   error: string | null;
+  percent?: number;
+  startedAt?: string | null;
+  elapsedMs?: number | null;
+  etaMs?: number | null;
+  estimatedEndAt?: string | null;
+  concurrency?: number | null;
+  bottleneck?: GisTileWarmBottleneck | null;
+  stats?: GisTileWarmStats | null;
 }
 
 /** POST 启动后台预热（需已开 TMS 且开启磁盘缓存） */
 export async function postGisTileWarm(
   projectId: string,
-  body: { minZ?: number; maxZ?: number }
-): Promise<{ ok: boolean; total: number; minZ: number; maxZ: number }> {
+  body: { minZ?: number; maxZ?: number; concurrency?: number }
+): Promise<{ ok: boolean; total: number; minZ: number; maxZ: number; concurrency?: number }> {
   const res = await fetch(`/api/projects/${projectId}/gis/tile-cache/warm`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body ?? {}),
   });
-  const data = await parseJson<{ ok?: boolean; total?: number; minZ?: number; maxZ?: number; error?: string }>(res);
+  const data = await parseJson<{
+    ok?: boolean;
+    total?: number;
+    minZ?: number;
+    maxZ?: number;
+    concurrency?: number;
+    error?: string;
+  }>(res);
   if (!res.ok) throw new Error(data.error || `warm ${res.status}`);
   return {
     ok: !!data.ok,
     total: data.total ?? 0,
     minZ: data.minZ ?? 0,
     maxZ: data.maxZ ?? 0,
+    concurrency: data.concurrency,
   };
 }
 

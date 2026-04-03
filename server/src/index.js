@@ -12,7 +12,7 @@ const archiver = require('archiver');
 const registry = require('./registry');
 const projectFs = require('./projectFs');
 const { extractGeoTiffMeta } = require('./gisGeoTiffMeta');
-const { renderProjectMapTile } = require('./gisProjectTile');
+const { renderProjectMapTile, renderProjectMapTileInstrumented } = require('./gisProjectTile');
 const {
   readMercatorTile,
   writeMercatorTile,
@@ -495,10 +495,96 @@ async function fetchRasterTileWithFallback(zu, xu, yu) {
   throw new Error(`all tile sources failed (${errs.length}): ${errs.join(' | ')}`);
 }
 
-/** @type {Map<string, { running: boolean; cancelled: boolean; done: number; total: number; minZ: number; maxZ: number; error: string | null }>} */
+/**
+ * @typedef {object} TileWarmStats
+ * @property {number} cacheHits
+ * @property {number} cacheReadMs
+ * @property {number} renderedCount
+ * @property {number} osmMs
+ * @property {number} geotiffMs
+ * @property {number} pngEncodeMs
+ * @property {number} diskWriteMs
+ */
+
+/** @type {Map<string, { running: boolean; cancelled: boolean; done: number; total: number; minZ: number; maxZ: number; error: string | null; startedAt: number; concurrency: number; stats: TileWarmStats }>} */
 const tileWarmJobs = new Map();
 
 const TMS_TILE_WARM_MAX = 8000;
+
+function defaultTileWarmConcurrency() {
+  const env = Number(process.env.GIS_WARM_CONCURRENCY);
+  if (Number.isFinite(env) && env >= 1 && env <= 64) return Math.floor(env);
+  const cpus = os.cpus().length;
+  return Math.max(1, Math.min(8, cpus));
+}
+
+/**
+ * @param {TileWarmStats} s
+ * @param {number} renderedCount
+ */
+function warmBottleneckFromStats(s, renderedCount) {
+  if (renderedCount <= 0) {
+    return { key: 'cache', avgMs: 0, breakdown: { osm: 0, geotiff: 0, pngEncode: 0, disk: 0 } };
+  }
+  const breakdown = {
+    osm: s.osmMs / renderedCount,
+    geotiff: s.geotiffMs / renderedCount,
+    pngEncode: s.pngEncodeMs / renderedCount,
+    disk: s.diskWriteMs / renderedCount,
+  };
+  /** @type {Array<keyof typeof breakdown>} */
+  const keys = ['osm', 'geotiff', 'pngEncode', 'disk'];
+  let best = keys[0];
+  let bestV = breakdown[best];
+  for (let i = 1; i < keys.length; i += 1) {
+    const k = keys[i];
+    if (breakdown[k] > bestV) {
+      best = k;
+      bestV = breakdown[k];
+    }
+  }
+  return { key: best, avgMs: bestV, breakdown };
+}
+
+/**
+ * @param {Array<{ z: number; x: number; y: number }>} items
+ * @param {number} concurrency
+ * @param {(tile: { z: number; x: number; y: number }) => Promise<void>} fn
+ * @param {() => boolean} [shouldStop] 为 true 时 worker 不再领取新任务
+ */
+async function runTileWarmPool(items, concurrency, fn, shouldStop) {
+  let next = 0;
+  const nWorkers = Math.max(1, Math.min(concurrency, items.length));
+  async function worker() {
+    while (true) {
+      if (shouldStop && shouldStop()) break;
+      const i = next;
+      next += 1;
+      if (i >= items.length) break;
+      await fn(items[i]);
+    }
+  }
+  await Promise.all(Array.from({ length: nWorkers }, () => worker()));
+}
+
+/**
+ * @param {number} minZ
+ * @param {number} maxZ
+ * @returns {Array<{ z: number; x: number; y: number }>}
+ */
+function buildWarmTileList(minZ, maxZ) {
+  /** @type {Array<{ z: number; x: number; y: number }>} */
+  const tiles = [];
+  for (let z = minZ; z <= maxZ; z += 1) {
+    const n = 2 ** z;
+    for (let x = 0; x < n; x += 1) {
+      for (let y = 0; y < n; y += 1) {
+        tiles.push({ z, x, y });
+      }
+    }
+  }
+  return tiles;
+}
 
 const TMS_EXT_WHITELIST = new Set(['png', 'jpg', 'jpeg', 'webp']);
 
@@ -568,33 +654,40 @@ async function refreshGisLayerUploadMeta(projectId, layerId) {
 
 /**
  * 后台预热：按 z 范围写入 gis/tile-cache/mercator/...（已存在则跳过）。
+ * 固定并发异步池，单进程内并行 I/O/解码；按阶段累计耗时用于瓶颈分析。
  */
-async function runTileWarmJob(projectId, project, projectRootAbs, minZ, maxZ) {
+async function runTileWarmJob(projectId, project, projectRootAbs, minZ, maxZ, concurrency) {
   const state = tileWarmJobs.get(projectId);
   if (!state) return;
+  const tiles = buildWarmTileList(minZ, maxZ);
   try {
-    for (let z = minZ; z <= maxZ; z += 1) {
-      const n = 2 ** z;
-      for (let x = 0; x < n; x += 1) {
-        for (let y = 0; y < n; y += 1) {
-          if (state.cancelled) {
-            return;
-          }
-          const hit = await readMercatorTile(projectRootAbs, z, x, y);
-          if (hit) {
-            state.done += 1;
-            await new Promise((r) => setImmediate(r));
-            continue;
-          }
-          const buf = await renderProjectMapTile(project, projectRootAbs, z, x, y, () =>
-            fetchRasterTileWithFallback(z, x, y)
-          );
-          await writeMercatorTile(projectRootAbs, z, x, y, buf);
-          state.done += 1;
-          await new Promise((r) => setImmediate(r));
-        }
+    await runTileWarmPool(
+      tiles,
+      concurrency,
+      async ({ z, x, y }) => {
+      if (state.cancelled) return;
+      const tCache0 = Date.now();
+      const hit = await readMercatorTile(projectRootAbs, z, x, y);
+      if (hit) {
+        state.stats.cacheHits += 1;
+        state.stats.cacheReadMs += Date.now() - tCache0;
+        state.done += 1;
+        return;
       }
-    }
+      const { buffer, timings } = await renderProjectMapTileInstrumented(project, projectRootAbs, z, x, y, () =>
+        fetchRasterTileWithFallback(z, x, y)
+      );
+      state.stats.osmMs += timings.osmMs;
+      state.stats.geotiffMs += timings.geotiffMs;
+      state.stats.pngEncodeMs += timings.pngEncodeMs;
+      state.stats.renderedCount += 1;
+      const tDisk0 = Date.now();
+      await writeMercatorTile(projectRootAbs, z, x, y, buffer);
+      state.stats.diskWriteMs += Date.now() - tDisk0;
+      state.done += 1;
+    },
+      () => state.cancelled
+    );
   } catch (e) {
     state.error = e.message || String(e);
   } finally {
@@ -723,26 +816,35 @@ app.post('/api/projects/:projectId/gis/tile-cache/warm', async (req, res) => {
     if (!project) return jsonError(res, 404, 'project not found', 'NOT_FOUND');
     if (project.type !== 'gis') return jsonError(res, 400, 'not a gis project', 'VALIDATION');
     if (!project.settings?.gis?.tmsEnabled) {
-      return jsonError(res, 400, 'start TMS first', 'VALIDATION');
+      return jsonError(res, 400, '请先启动 TMS（服务面板中打开「启动 TMS 服务」）', 'WARM_TMS_OFF');
     }
     if (!project.settings?.gis?.tmsForceCache) {
-      return jsonError(res, 400, 'enable disk tile cache first', 'VALIDATION');
+      return jsonError(res, 400, '请先开启「磁盘按需缓存瓦片」', 'WARM_DISK_OFF');
     }
     const prev = tileWarmJobs.get(project.id);
     if (prev?.running) {
       return jsonError(res, 409, 'warm job already running', 'CONFLICT');
     }
-    const minZ = Math.max(0, Math.min(22, Number(req.body?.minZ ?? 0)));
-    const maxZ = Math.max(minZ, Math.min(22, Number(req.body?.maxZ ?? 4)));
-    const total = countTilesInRange(minZ, maxZ);
-    if (total > TMS_TILE_WARM_MAX) {
+    let minZ = Math.max(0, Math.min(22, Number(req.body?.minZ ?? 0)));
+    let maxZ = Math.max(minZ, Math.min(22, Number(req.body?.maxZ ?? 4)));
+    if (Number.isNaN(minZ)) minZ = 0;
+    if (Number.isNaN(maxZ)) maxZ = 4;
+    maxZ = Math.max(minZ, maxZ);
+    while (maxZ >= minZ && countTilesInRange(minZ, maxZ) > TMS_TILE_WARM_MAX) {
+      maxZ -= 1;
+    }
+    if (maxZ < minZ) {
       return jsonError(
         res,
         400,
-        `tile count ${total} exceeds ${TMS_TILE_WARM_MAX}, lower maxZ`,
-        'VALIDATION'
+        `当前 z 范围下单层瓦片过多，请缩小范围（单次最多 ${TMS_TILE_WARM_MAX} 片）`,
+        'WARM_RANGE'
       );
     }
+    const total = countTilesInRange(minZ, maxZ);
+    let conc = Number(req.body?.concurrency);
+    if (!Number.isFinite(conc)) conc = defaultTileWarmConcurrency();
+    conc = Math.max(1, Math.min(64, Math.floor(conc)));
     const state = {
       running: true,
       cancelled: false,
@@ -751,12 +853,23 @@ app.post('/api/projects/:projectId/gis/tile-cache/warm', async (req, res) => {
       minZ,
       maxZ,
       error: null,
+      startedAt: Date.now(),
+      concurrency: conc,
+      stats: {
+        cacheHits: 0,
+        cacheReadMs: 0,
+        renderedCount: 0,
+        osmMs: 0,
+        geotiffMs: 0,
+        pngEncodeMs: 0,
+        diskWriteMs: 0,
+      },
     };
     tileWarmJobs.set(project.id, state);
     const projectRootAbs = path.join(DATA_DIR, 'projects', project.id);
     const p = { ...project };
-    setImmediate(() => runTileWarmJob(project.id, p, projectRootAbs, minZ, maxZ));
-    res.json({ ok: true, total, minZ, maxZ });
+    setImmediate(() => runTileWarmJob(project.id, p, projectRootAbs, minZ, maxZ, conc));
+    res.json({ ok: true, total, minZ, maxZ, concurrency: conc });
   } catch (e) {
     jsonError(res, 500, e.message || 'internal error', 'INTERNAL');
   }
@@ -773,8 +886,54 @@ app.get('/api/projects/:projectId/gis/tile-cache/warm/status', async (req, res) 
         done: 0,
         total: 0,
         error: null,
+        percent: 0,
+        startedAt: null,
+        elapsedMs: null,
+        etaMs: null,
+        estimatedEndAt: null,
+        concurrency: null,
+        bottleneck: null,
+        stats: null,
       });
     }
+    const now = Date.now();
+    const startedAtMs = typeof st.startedAt === 'number' ? st.startedAt : now;
+    const elapsedMs = now - startedAtMs;
+    const total = st.total || 0;
+    const done = st.done;
+    const percent = total > 0 ? Math.round((done / total) * 10000) / 100 : 0;
+    let etaMs = null;
+    let estimatedEndAt = null;
+    if (st.running && done > 0 && done < total) {
+      etaMs = Math.round((elapsedMs / done) * (total - done));
+      estimatedEndAt = new Date(now + etaMs).toISOString();
+    } else if (st.running && done === 0 && total > 0) {
+      etaMs = null;
+      estimatedEndAt = null;
+    } else if (!st.running && total > 0) {
+      etaMs = 0;
+      estimatedEndAt = new Date(st.startedAt + elapsedMs).toISOString();
+    }
+    const stats = st.stats || {
+      cacheHits: 0,
+      cacheReadMs: 0,
+      renderedCount: 0,
+      osmMs: 0,
+      geotiffMs: 0,
+      pngEncodeMs: 0,
+      diskWriteMs: 0,
+    };
+    const bn = warmBottleneckFromStats(stats, stats.renderedCount);
+    const bottleneck =
+      stats.renderedCount > 0
+        ? { key: bn.key, avgMs: Math.round(bn.avgMs * 100) / 100, breakdown: bn.breakdown }
+        : stats.cacheHits > 0
+          ? {
+              key: 'cache',
+              avgMs: Math.round((stats.cacheReadMs / stats.cacheHits) * 100) / 100,
+              breakdown: null,
+            }
+          : null;
     res.json({
       active: st.running,
       cancelled: st.cancelled,
@@ -783,6 +942,22 @@ app.get('/api/projects/:projectId/gis/tile-cache/warm/status', async (req, res) 
       minZ: st.minZ,
       maxZ: st.maxZ,
       error: st.error,
+      percent,
+      startedAt: new Date(startedAtMs).toISOString(),
+      elapsedMs,
+      etaMs,
+      estimatedEndAt,
+      concurrency: st.concurrency,
+      bottleneck,
+      stats: {
+        cacheHits: stats.cacheHits,
+        cacheReadMs: stats.cacheReadMs,
+        renderedCount: stats.renderedCount,
+        osmMs: stats.osmMs,
+        geotiffMs: stats.geotiffMs,
+        pngEncodeMs: stats.pngEncodeMs,
+        diskWriteMs: stats.diskWriteMs,
+      },
     });
   } catch (e) {
     jsonError(res, 500, e.message || 'internal error', 'INTERNAL');

@@ -9,6 +9,7 @@ const fs = require('fs/promises');
 const { fromFile } = require('geotiff');
 const { PNG } = require('pngjs');
 const projectFs = require('./projectFs');
+const { runWithGeotiffLzwWarnSuppressed } = require('./geotiffWarnSuppress');
 
 const TILE = 256;
 
@@ -165,13 +166,15 @@ async function renderGeoTiffLayerTile(absPath, layer, z, x, y) {
 
   try {
     const tiff = await getTiff(absPath);
-    const raster = await tiff.readRasters({
-      bbox,
-      width: TILE,
-      height: TILE,
-      interleave: true,
-      resampleMethod: 'bilinear',
-    });
+    const raster = await runWithGeotiffLzwWarnSuppressed(() =>
+      tiff.readRasters({
+        bbox,
+        width: TILE,
+        height: TILE,
+        interleave: true,
+        resampleMethod: 'bilinear',
+      })
+    );
     const data = raster;
     const w = raster.width || TILE;
     const h = raster.height || TILE;
@@ -223,20 +226,27 @@ function pngBufferToRgba256(pngBuf) {
  * @param {number} x
  * @param {number} y
  * @param {() => Promise<Buffer>} fetchOsmPng 返回 OSM 等 256 PNG
- * @returns {Promise<Buffer>} PNG 缓冲区
+ * @returns {Promise<{ buffer: Buffer; timings: { osmMs: number; geotiffMs: number; pngEncodeMs: number } }>}
  */
-async function renderProjectMapTile(project, projectRootAbs, z, x, y, fetchOsmPng) {
+async function renderProjectMapTileInstrumented(project, projectRootAbs, z, x, y, fetchOsmPng) {
+  let osmMs = 0;
+  let geotiffMs = 0;
   const layers = (project.settings?.gis?.layers || []).filter((l) => l.visible !== false);
 
   if (layers.length === 0) {
-    return fetchOsmPng();
+    const t0 = Date.now();
+    const buf = await fetchOsmPng();
+    osmMs += Date.now() - t0;
+    return { buffer: buf, timings: { osmMs, geotiffMs, pngEncodeMs: 0 } };
   }
 
   const rgba = new Uint8Array(TILE * TILE * 4);
 
   for (const layer of layers) {
     if (layer.source === 'osm') {
+      const t0 = Date.now();
       const buf = await fetchOsmPng();
+      osmMs += Date.now() - t0;
       const top = pngBufferToRgba256(buf);
       blendOver(rgba, top);
     } else if (layer.source === 'geotiff' && layer.uploadRelPath) {
@@ -247,20 +257,40 @@ async function renderProjectMapTile(project, projectRootAbs, z, x, y, fetchOsmPn
       } catch {
         continue;
       }
+      const t0 = Date.now();
       const overlay = await renderGeoTiffLayerTile(abs, layer, z, x, y);
+      geotiffMs += Date.now() - t0;
       if (overlay) {
         blendOver(rgba, overlay);
       }
     }
   }
 
+  const tPng = Date.now();
   const png = new PNG({ width: TILE, height: TILE });
   png.data.set(rgba);
-  return PNG.sync.write(png);
+  const buffer = PNG.sync.write(png);
+  const pngEncodeMs = Date.now() - tPng;
+  return { buffer, timings: { osmMs, geotiffMs, pngEncodeMs } };
+}
+
+/**
+ * @param {object} project registry project
+ * @param {string} projectRootAbs 项目根目录绝对路径
+ * @param {number} z
+ * @param {number} x
+ * @param {number} y
+ * @param {() => Promise<Buffer>} fetchOsmPng 返回 OSM 等 256 PNG
+ * @returns {Promise<Buffer>} PNG 缓冲区
+ */
+async function renderProjectMapTile(project, projectRootAbs, z, x, y, fetchOsmPng) {
+  const { buffer } = await renderProjectMapTileInstrumented(project, projectRootAbs, z, x, y, fetchOsmPng);
+  return buffer;
 }
 
 module.exports = {
   renderProjectMapTile,
+  renderProjectMapTileInstrumented,
   tileBoundsLonLat,
   tileBounds3857,
 };

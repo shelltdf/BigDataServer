@@ -26,6 +26,117 @@
     </aside>
 
     <section class="gis-col gis-canvas">
+      <div class="gis-service-panel" role="region" :aria-label="t('gis.servicePanel')">
+        <div class="gis-service-head">{{ t('gis.servicePanel') }}</div>
+        <div class="gis-service-body">
+          <div class="tms-actions-row">
+            <button type="button" class="btn-tms" :disabled="togglingTms" @click="toggleTms">
+              {{ tmsEnabled ? t('gis.stopTms') : t('gis.startTms') }}
+            </button>
+            <button type="button" class="btn-tms-sec" @click="openTmsSettings">{{ t('gis.tmsSettings') }}</button>
+            <button
+              type="button"
+              class="btn-tms-sec"
+              :class="{ on: tmsForceCache }"
+              :disabled="togglingTmsCache"
+              @click="toggleTmsForceCache"
+            >
+              {{ tmsForceCache ? t('gis.tmsForceCacheOn') : t('gis.tmsForceCache') }}
+            </button>
+          </div>
+          <div class="preview-url-block">
+            <div class="preview-url-line">
+              <span class="url-label">{{ t('gis.previewServiceUrl') }}</span>
+              <code class="url-value">{{ previewXyzUrl }}</code>
+            </div>
+            <div class="preview-url-line">
+              <span class="url-label">{{ t('gis.previewTmsUrl') }}</span>
+              <code class="url-value">{{ previewTmsUrl }}</code>
+            </div>
+            <p class="preview-url-note">{{ t('gis.xyzNotFilesHint') }}</p>
+          </div>
+          <div v-if="tmsEnabled" class="tms-warm-panel">
+            <div class="tms-warm-title">{{ t('gis.tileWarmTitle') }}</div>
+            <p v-if="!tmsForceCache" class="tms-warm-hint">{{ t('gis.tileWarmNeedCache') }}</p>
+            <template v-else>
+              <div class="tms-warm-controls">
+                <label class="tms-warm-label">
+                  {{ t('gis.tileWarmMinZ') }}
+                  <input v-model.number="warmMinZ" class="tms-warm-inp" type="number" min="0" max="22" />
+                </label>
+                <label class="tms-warm-label">
+                  {{ t('gis.tileWarmMaxZ') }}
+                  <input v-model.number="warmMaxZ" class="tms-warm-inp" type="number" min="0" max="22" />
+                </label>
+                <label class="tms-warm-label">
+                  {{ t('gis.tileWarmConcurrency') }}
+                  <input v-model.number="warmConcurrency" class="tms-warm-inp" type="number" min="1" max="64" />
+                </label>
+                <button
+                  type="button"
+                  class="btn-tms-warm"
+                  :disabled="warmStarting || warmStatus?.active === true"
+                  @click="startTileWarm"
+                >
+                  {{ t('gis.tileWarmStart') }}
+                </button>
+                <button
+                  type="button"
+                  class="btn-tms-warm-stop"
+                  :disabled="warmStatus?.active !== true"
+                  @click="stopTileWarm"
+                >
+                  {{ t('gis.tileWarmStop') }}
+                </button>
+              </div>
+              <div v-if="warmStatus && (warmStatus.total > 0 || warmStatus.active)" class="tms-warm-progress-block">
+                <div
+                  class="tms-warm-progress-track"
+                  role="progressbar"
+                  :aria-valuenow="warmProgressPct"
+                  aria-valuemin="0"
+                  aria-valuemax="100"
+                >
+                  <div class="tms-warm-progress-bar" :style="{ width: warmProgressPct + '%' }" />
+                </div>
+                <span class="tms-warm-progress-label"
+                  >{{ warmProgressPct }}% · {{ warmStatus.done }} / {{ warmStatus.total }}</span
+                >
+                <div v-if="warmStatus.startedAt != null || warmStatus.active" class="tms-warm-meta">
+                  <div class="tms-warm-meta-row">
+                    <span class="tms-warm-meta-k">{{ t('gis.tileWarmStartedAt') }}</span>
+                    <span class="tms-warm-meta-v">{{ formatWarmDateTime(warmStatus.startedAt) }}</span>
+                  </div>
+                  <div class="tms-warm-meta-row">
+                    <span class="tms-warm-meta-k">{{ t('gis.tileWarmElapsed') }}</span>
+                    <span class="tms-warm-meta-v">{{ formatWarmDuration(warmStatus.elapsedMs) }}</span>
+                  </div>
+                  <div v-if="warmStatus.active && warmStatus.etaMs != null" class="tms-warm-meta-row">
+                    <span class="tms-warm-meta-k">{{ t('gis.tileWarmEtaEnd') }}</span>
+                    <span class="tms-warm-meta-v">{{ formatWarmDateTime(warmStatus.estimatedEndAt) }}</span>
+                    <span class="tms-warm-meta-sub">({{ formatWarmDuration(warmStatus.etaMs) }})</span>
+                  </div>
+                  <div v-if="warmStatus.concurrency != null" class="tms-warm-meta-row">
+                    <span class="tms-warm-meta-k">{{ t('gis.tileWarmConcurrency') }}</span>
+                    <span class="tms-warm-meta-v">{{ warmStatus.concurrency }}</span>
+                  </div>
+                  <div v-if="warmStatus.bottleneck" class="tms-warm-meta-row tms-warm-meta-bn">
+                    <span class="tms-warm-meta-k">{{ t('gis.tileWarmBottleneck') }}</span>
+                    <span class="tms-warm-meta-v"
+                      >{{ warmBottleneckLabel(warmStatus.bottleneck.key) }} · {{ warmStatus.bottleneck.avgMs }} ms</span
+                    >
+                  </div>
+                </div>
+                <span v-if="warmStatus.error" class="tms-warm-err">{{ warmStatus.error }}</span>
+                <span v-else-if="warmStatus.cancelled && !warmStatus.active" class="tms-warm-muted">{{
+                  t('gis.tileWarmCancelled')
+                }}</span>
+              </div>
+            </template>
+          </div>
+        </div>
+      </div>
+
       <div ref="previewHostRef" class="preview-host">
         <div class="canvas-toolbar">
           <span class="preview-label">{{ t('gis.preview') }}</span>
@@ -87,76 +198,6 @@
               />
             </svg>
           </button>
-        </div>
-        <div class="canvas-toolbar-secondary">
-          <div class="tms-actions-row">
-            <button type="button" class="btn-tms" :disabled="togglingTms" @click="toggleTms">
-              {{ tmsEnabled ? t('gis.stopTms') : t('gis.startTms') }}
-            </button>
-            <button type="button" class="btn-tms-sec" @click="openTmsSettings">{{ t('gis.tmsSettings') }}</button>
-            <button
-              type="button"
-              class="btn-tms-sec"
-              :class="{ on: tmsForceCache }"
-              :disabled="togglingTmsCache"
-              @click="toggleTmsForceCache"
-            >
-              {{ tmsForceCache ? t('gis.tmsForceCacheOn') : t('gis.tmsForceCache') }}
-            </button>
-          </div>
-          <div class="preview-url-block">
-            <div class="preview-url-line">
-              <span class="url-label">{{ t('gis.previewServiceUrl') }}</span>
-              <code class="url-value">{{ previewXyzUrl }}</code>
-            </div>
-            <div class="preview-url-line">
-              <span class="url-label">{{ t('gis.previewTmsUrl') }}</span>
-              <code class="url-value">{{ previewTmsUrl }}</code>
-            </div>
-            <p class="preview-url-note">{{ t('gis.xyzNotFilesHint') }}</p>
-          </div>
-          <div v-if="tmsEnabled" class="tms-warm-panel">
-            <div class="tms-warm-title">{{ t('gis.tileWarmTitle') }}</div>
-            <p v-if="!tmsForceCache" class="tms-warm-hint">{{ t('gis.tileWarmNeedCache') }}</p>
-            <template v-else>
-              <div class="tms-warm-controls">
-                <label class="tms-warm-label">
-                  {{ t('gis.tileWarmMinZ') }}
-                  <input v-model.number="warmMinZ" class="tms-warm-inp" type="number" min="0" max="22" />
-                </label>
-                <label class="tms-warm-label">
-                  {{ t('gis.tileWarmMaxZ') }}
-                  <input v-model.number="warmMaxZ" class="tms-warm-inp" type="number" min="0" max="22" />
-                </label>
-                <button
-                  type="button"
-                  class="btn-tms-warm"
-                  :disabled="warmStarting || warmStatus?.active === true"
-                  @click="startTileWarm"
-                >
-                  {{ t('gis.tileWarmStart') }}
-                </button>
-                <button
-                  type="button"
-                  class="btn-tms-warm-stop"
-                  :disabled="warmStatus?.active !== true"
-                  @click="stopTileWarm"
-                >
-                  {{ t('gis.tileWarmStop') }}
-                </button>
-              </div>
-              <div v-if="warmStatus && (warmStatus.total > 0 || warmStatus.active)" class="tms-warm-progress-block">
-                <div class="tms-warm-progress-track" role="progressbar" :aria-valuenow="warmProgressPct" aria-valuemin="0" aria-valuemax="100">
-                  <div class="tms-warm-progress-bar" :style="{ width: warmProgressPct + '%' }" />
-                </div>
-                <span class="tms-warm-progress-label">{{ warmStatus.done }} / {{ warmStatus.total }}</span>
-                <span v-if="warmStatus.error" class="tms-warm-err">{{ warmStatus.error }}</span>
-                <span v-else-if="warmStatus.cancelled && !warmStatus.active" class="tms-warm-muted">{{
-                  t('gis.tileWarmCancelled')
-                }}</span>
-              </div>
-            </template>
-          </div>
         </div>
         <div class="canvas-frame">
           <div v-if="!tmsEnabled" class="map-placeholder">
@@ -442,6 +483,8 @@ const uploadBusy = ref(false);
 
 const warmMinZ = ref(0);
 const warmMaxZ = ref(4);
+/** 预热并发（1–64）；与服务器 GIS_WARM_CONCURRENCY 默认一致时可留空由服务端决定 */
+const warmConcurrency = ref<number | ''>(8);
 const warmStatus = ref<GisTileWarmStatus | null>(null);
 const warmStarting = ref(false);
 let warmPollTimer: ReturnType<typeof setInterval> | null = null;
@@ -449,8 +492,51 @@ let warmPollTimer: ReturnType<typeof setInterval> | null = null;
 const warmProgressPct = computed(() => {
   const s = warmStatus.value;
   if (!s || !s.total) return 0;
+  if (typeof s.percent === 'number' && Number.isFinite(s.percent)) {
+    return Math.min(100, Math.round(s.percent));
+  }
   return Math.min(100, Math.round((s.done / s.total) * 100));
 });
+
+function formatWarmDuration(ms: number | null | undefined): string {
+  if (ms == null || !Number.isFinite(ms) || ms < 0) return t('gis.tileWarmDash');
+  const s = Math.floor(ms / 1000);
+  const m = Math.floor(s / 60);
+  const h = Math.floor(m / 60);
+  if (h > 0) {
+    return `${h}:${String(m % 60).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+  }
+  if (m > 0) {
+    return `${m}:${String(s % 60).padStart(2, '0')}`;
+  }
+  return `${s}s`;
+}
+
+function formatWarmDateTime(iso: string | null | undefined): string {
+  if (!iso) return t('gis.tileWarmDash');
+  try {
+    return new Date(iso).toLocaleString();
+  } catch {
+    return iso;
+  }
+}
+
+function warmBottleneckLabel(key: string | undefined): string {
+  switch (key) {
+    case 'osm':
+      return t('gis.warmBnOsm');
+    case 'geotiff':
+      return t('gis.warmBnGeotiff');
+    case 'pngEncode':
+      return t('gis.warmBnPng');
+    case 'disk':
+      return t('gis.warmBnDisk');
+    case 'cache':
+      return t('gis.warmBnCache');
+    default:
+      return key || t('gis.tileWarmDash');
+  }
+}
 
 let mapInstance: maplibregl.Map | null = null;
 let mapResizeObserver: ResizeObserver | null = null;
@@ -527,10 +613,39 @@ function startWarmPoll() {
 }
 
 async function startTileWarm() {
+  if (!tmsEnabled.value) {
+    footerMsg.value = t('gis.warmErrTms');
+    return;
+  }
+  if (!tmsForceCache.value) {
+    footerMsg.value = t('gis.tileWarmNeedCache');
+    return;
+  }
+  const reqMinZ = warmMinZ.value;
+  const reqMaxZ = warmMaxZ.value;
   warmStarting.value = true;
   footerMsg.value = null;
   try {
-    await postGisTileWarm(props.project.id, { minZ: warmMinZ.value, maxZ: warmMaxZ.value });
+    const conc =
+      warmConcurrency.value === '' || warmConcurrency.value == null
+        ? undefined
+        : Math.max(1, Math.min(64, Math.floor(Number(warmConcurrency.value))));
+    const out = await postGisTileWarm(props.project.id, {
+      minZ: reqMinZ,
+      maxZ: reqMaxZ,
+      concurrency: conc,
+    });
+    if (out.concurrency != null) {
+      warmConcurrency.value = out.concurrency;
+    }
+    if (out.maxZ < reqMaxZ || out.minZ > reqMinZ) {
+      warmMinZ.value = out.minZ;
+      warmMaxZ.value = out.maxZ;
+      footerMsg.value = t('gis.warmRangeClamped')
+        .replace('{minZ}', String(out.minZ))
+        .replace('{maxZ}', String(out.maxZ))
+        .replace('{total}', String(out.total));
+    }
     startWarmPoll();
   } catch (e) {
     footerMsg.value = e instanceof Error ? e.message : 'warm';
@@ -983,6 +1098,37 @@ async function emitSave() {
 .gis-canvas {
   grid-area: canvas;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.gis-service-panel {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  border-radius: 8px 8px 0 0;
+  overflow: hidden;
+  border-bottom: 1px solid #cbd5e1;
+  background: #f8fafc;
+}
+
+.gis-service-head {
+  padding: 10px 12px;
+  font-weight: 800;
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  color: #0f172a;
+  background: linear-gradient(180deg, #e2e8f0, #f1f5f9);
+  border-bottom: 1px solid #cbd5e1;
+}
+
+.gis-service-body {
+  padding: 10px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
 }
 
 .preview-host {
@@ -991,6 +1137,7 @@ async function emitSave() {
   display: flex;
   flex-direction: column;
   border-radius: 0 0 8px 8px;
+  background: #fff;
 }
 
 .preview-host:fullscreen {
@@ -1119,15 +1266,6 @@ async function emitSave() {
   gap: 10px;
 }
 
-.canvas-toolbar-secondary {
-  padding: 10px 12px 12px;
-  border-bottom: 1px solid #cbd5e1;
-  background: #f8fafc;
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 12px;
-}
 .tms-actions-row {
   display: flex;
   flex-wrap: wrap;
@@ -1325,6 +1463,39 @@ async function emitSave() {
   font-weight: 700;
   color: #0f172a;
   font-variant-numeric: tabular-nums;
+}
+.tms-warm-meta {
+  flex: 1 1 100%;
+  display: grid;
+  gap: 4px 12px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: #475569;
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid #e2e8f0;
+}
+.tms-warm-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 10px;
+}
+.tms-warm-meta-k {
+  font-weight: 700;
+  color: #64748b;
+  min-width: 5.5rem;
+}
+.tms-warm-meta-v {
+  font-variant-numeric: tabular-nums;
+  color: #0f172a;
+}
+.tms-warm-meta-sub {
+  color: #94a3b8;
+  font-size: 10px;
+}
+.tms-warm-meta-bn .tms-warm-meta-v {
+  font-weight: 600;
 }
 .tms-warm-err {
   font-size: 12px;
