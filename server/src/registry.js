@@ -114,6 +114,11 @@ function defaultSettings(type) {
       gis: {
         notes: '',
         layers: [],
+        tmsEnabled: false,
+        /** 瓦片 URL 后缀（不含点），如 png、jpg */
+        tmsTileExt: 'png',
+        /** 为 true 时按需将瓦片写入 gis/tile-cache/mercator/…（优先读盘） */
+        tmsForceCache: false,
       },
     };
   }
@@ -227,6 +232,9 @@ async function createProject(dataDir, { name, type }) {
   const projectRootDir = path.join(dataDir, 'projects', id);
   await fs.mkdir(projectRootDir, { recursive: true });
   await fs.mkdir(path.join(projectRootDir, 'uploads'), { recursive: true });
+  if (type === 'gis') {
+    await fs.mkdir(path.join(projectRootDir, 'gis', 'uploads'), { recursive: true });
+  }
   const t = nowIso();
   const doc = {
     schemaVersion: 1,

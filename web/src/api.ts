@@ -2,11 +2,51 @@ export type ProjectType = 'static' | 'gis';
 
 export type GisLayerType = 'vector' | 'raster' | 'terrain';
 
+/** 通过「添加 OSM / GeoTIFF / SHP」创建的图层会带上 source，用于属性面板等 */
+export type GisLayerSource = 'osm' | 'geotiff' | 'shp';
+
+/** 服务端解析 GeoTIFF 得到的 GIS 信息（或非 tif 时为 null） */
+export interface GisLayerGisInfo {
+  width?: number;
+  height?: number;
+  bbox?: number[];
+  epsg?: number | null;
+  samples?: number;
+  parseError?: string;
+  /** TIFF IFD 级分辨率列表；仅 1 个 IFD 时表示无金字塔 */
+  pyramid?: {
+    imageCount: number;
+    levels: Array<{ index: number; width: number; height: number }>;
+  } | null;
+}
+
+/** 上传完成后由服务端返回并写入 project.json，用于属性展示 */
+export interface GisLayerUploadMeta {
+  sizeBytes: number;
+  mtime?: string;
+  gis?: GisLayerGisInfo | null;
+}
+
 export interface GisLayer {
   id: string;
   name: string;
   visible: boolean;
   type: GisLayerType;
+  source?: GisLayerSource;
+  /** 用户在属性里选择的本地文件名（写入 project.json，不含路径） */
+  uploadFileName?: string;
+  /** 相对于项目根目录的存储路径，如 gis/uploads/<layerId>/file.tif */
+  uploadRelPath?: string;
+  uploadMeta?: GisLayerUploadMeta;
+}
+
+/** POST /gis/upload 成功响应 */
+export interface GisUploadResult {
+  relativePath: string;
+  storedName: string;
+  sizeBytes?: number;
+  mtime?: string;
+  gis?: GisLayerGisInfo | null;
 }
 
 export interface ProjectSettings {
@@ -16,6 +56,12 @@ export interface ProjectSettings {
   gis?: {
     notes?: string;
     layers?: GisLayer[];
+    /** 为 true 时开放 TMS/XYZ 瓦片代理，供预览与外部 GIS 客户端使用 */
+    tmsEnabled?: boolean;
+    /** 瓦片 URL 文件后缀（不含点），如 png、jpg；须与请求路径一致 */
+    tmsTileExt?: string;
+    /** 为 true 时按需将瓦片写入项目目录 gis/tile-cache/mercator/…（优先读盘，未命中再渲染并写入） */
+    tmsForceCache?: boolean;
   };
 }
 
@@ -49,6 +95,10 @@ export interface ServerInfo {
     updatedAt?: string;
     meta?: { description?: string };
   };
+  /** GIS 图层上传单文件上限（字节），由服务器 GIS_UPLOAD_MAX_BYTES 决定 */
+  gisUploadMaxBytes?: number;
+  /** 本机 PATH 中是否可调用 gdaladdo（金字塔生成/删除） */
+  gisGdalAvailable?: boolean;
 }
 
 export interface StatusPayload {
@@ -268,6 +318,118 @@ export async function patchProject(
   if (!res.ok) throw new Error(data.error || `patch ${res.status}`);
   if (!data.project) throw new Error('invalid response');
   return data.project;
+}
+
+/** POST 为 GeoTIFF 生成内部金字塔（需服务器安装 GDAL，PATH 中有 gdaladdo） */
+export async function postGisPyramidGenerate(projectId: string, layerId: string): Promise<Project> {
+  const res = await fetch(`/api/projects/${projectId}/gis/layers/${layerId}/pyramid/generate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+  });
+  const data = await parseJson<{ project?: Project; error?: string }>(res);
+  if (!res.ok) throw new Error(data.error || `pyramid ${res.status}`);
+  if (!data.project) throw new Error('invalid response');
+  return data.project;
+}
+
+/** 瓦片预热任务状态（GET /gis/tile-cache/warm/status） */
+export interface GisTileWarmStatus {
+  active: boolean;
+  cancelled?: boolean;
+  done: number;
+  total: number;
+  minZ?: number;
+  maxZ?: number;
+  error: string | null;
+}
+
+/** POST 启动后台预热（需已开 TMS 且开启磁盘缓存） */
+export async function postGisTileWarm(
+  projectId: string,
+  body: { minZ?: number; maxZ?: number }
+): Promise<{ ok: boolean; total: number; minZ: number; maxZ: number }> {
+  const res = await fetch(`/api/projects/${projectId}/gis/tile-cache/warm`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body ?? {}),
+  });
+  const data = await parseJson<{ ok?: boolean; total?: number; minZ?: number; maxZ?: number; error?: string }>(res);
+  if (!res.ok) throw new Error(data.error || `warm ${res.status}`);
+  return {
+    ok: !!data.ok,
+    total: data.total ?? 0,
+    minZ: data.minZ ?? 0,
+    maxZ: data.maxZ ?? 0,
+  };
+}
+
+export async function getGisTileWarmStatus(projectId: string): Promise<GisTileWarmStatus> {
+  const res = await fetch(`/api/projects/${projectId}/gis/tile-cache/warm/status`);
+  const data = await parseJson<GisTileWarmStatus>(res);
+  if (!res.ok) throw new Error(`warm status ${res.status}`);
+  return data;
+}
+
+export async function postGisTileWarmStop(projectId: string): Promise<void> {
+  const res = await fetch(`/api/projects/${projectId}/gis/tile-cache/warm/stop`, { method: 'POST' });
+  if (!res.ok) {
+    const data = await parseJson<{ error?: string }>(res);
+    throw new Error(data.error || `warm stop ${res.status}`);
+  }
+}
+
+/** DELETE 删除 GeoTIFF 内部金字塔 */
+export async function deleteGisPyramid(projectId: string, layerId: string): Promise<Project> {
+  const res = await fetch(`/api/projects/${projectId}/gis/layers/${layerId}/pyramid`, {
+    method: 'DELETE',
+  });
+  const data = await parseJson<{ project?: Project; error?: string }>(res);
+  if (!res.ok) throw new Error(data.error || `pyramid ${res.status}`);
+  if (!data.project) throw new Error('invalid response');
+  return data.project;
+}
+
+/**
+ * 将 GIS 图层文件保存到服务器项目目录 `gis/uploads/<layerId>/`。
+ * 使用 XHR 以支持上传进度；`onProgress` 传入时回调 0–100。
+ */
+export function uploadGisLayerFile(
+  projectId: string,
+  layerId: string,
+  file: File,
+  onProgress?: (percent: number) => void
+): Promise<GisUploadResult> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const q = `?layerId=${encodeURIComponent(layerId)}`;
+    xhr.open('POST', `/api/projects/${projectId}/gis/upload${q}`);
+    xhr.setRequestHeader('X-Layer-Id', layerId);
+    xhr.withCredentials = true;
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && onProgress && ev.total > 0) {
+        onProgress(Math.min(100, Math.round((ev.loaded / ev.total) * 100)));
+      }
+    };
+    xhr.onload = () => {
+      let data: GisUploadResult & { error?: string };
+      try {
+        data = JSON.parse(xhr.responseText || '{}') as GisUploadResult & { error?: string };
+      } catch {
+        reject(new Error(xhr.statusText || 'invalid response'));
+        return;
+      }
+      if (xhr.status >= 200 && xhr.status < 300 && data.relativePath && data.storedName != null) {
+        resolve(data);
+        return;
+      }
+      reject(new Error(data.error || `upload failed (${xhr.status})`));
+    };
+    xhr.onerror = () => reject(new Error('network error'));
+    xhr.onabort = () => reject(new Error('aborted'));
+    const fd = new FormData();
+    fd.append('file', file);
+    xhr.send(fd);
+  });
 }
 
 export async function deleteProject(id: string): Promise<void> {

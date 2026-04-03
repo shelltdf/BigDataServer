@@ -1,5 +1,6 @@
 const path = require('path');
 const os = require('os');
+const https = require('https');
 const crypto = require('crypto');
 const fs = require('fs/promises');
 const fssync = require('fs');
@@ -10,6 +11,15 @@ const archiver = require('archiver');
 
 const registry = require('./registry');
 const projectFs = require('./projectFs');
+const { extractGeoTiffMeta } = require('./gisGeoTiffMeta');
+const { renderProjectMapTile } = require('./gisProjectTile');
+const {
+  readMercatorTile,
+  writeMercatorTile,
+  validateTileCoords,
+  countTilesInRange,
+} = require('./gisTileDiskCache');
+const { isGdalAddoAvailable, generatePyramid, deletePyramid } = require('./gisGdalPyramid');
 const httpCounters = require('./httpCounters');
 const visitHeatmap = require('./visitHeatmap');
 const visitGeo = require('./visitGeo');
@@ -22,6 +32,12 @@ const UPLOAD_TMP_DIR = path.join(DATA_DIR, 'tmp', 'upload-tmp');
 const CHUNK_UPLOAD_DIR = path.join(DATA_DIR, 'tmp', 'chunk-upload');
 const { addPathsToArchive } = require('./projectZip');
 const WEB_DIST = path.join(REPO_ROOT, 'web', 'dist');
+
+/** GIS 单文件上传上限（字节），默认 12GiB；环境变量 GIS_UPLOAD_MAX_BYTES */
+const GIS_UPLOAD_MAX_BYTES =
+  Number(process.env.GIS_UPLOAD_MAX_BYTES) > 0
+    ? Number(process.env.GIS_UPLOAD_MAX_BYTES)
+    : 12 * 1024 * 1024 * 1024;
 
 const app = express();
 
@@ -101,6 +117,8 @@ app.get('/api/server/info', async (req, res) => {
       serverConfigPathRelative: posixRelFromRepo(paths.serverConfigPath),
       registryPathRelative: posixRelFromRepo(paths.registryPath),
       serverConfig,
+      gisUploadMaxBytes: GIS_UPLOAD_MAX_BYTES,
+      gisGdalAvailable: await isGdalAddoAvailable(),
     });
   } catch (e) {
     jsonError(res, 500, e.message || 'internal error', 'INTERNAL');
@@ -271,6 +289,514 @@ app.patch('/api/projects/:id', async (req, res) => {
     res.json({ project: updated });
   } catch (e) {
     if (e.code === 'VALIDATION') return jsonError(res, 400, e.message, 'VALIDATION');
+    jsonError(res, 500, e.message || 'internal error', 'INTERNAL');
+  }
+});
+
+const gisUpload = multer({
+  storage: multer.diskStorage({
+    destination(req, file, cb) {
+      try {
+        fssync.mkdirSync(UPLOAD_TMP_DIR, { recursive: true });
+      } catch (e) {
+        return cb(e);
+      }
+      cb(null, UPLOAD_TMP_DIR);
+    },
+    filename(req, file, cb) {
+      const safe = String(file.originalname || 'f').replace(/[/\\?*|<>:"]/g, '_');
+      cb(null, `gis-${Date.now()}-${Math.random().toString(36).slice(2, 10)}-${safe.slice(0, 120)}`);
+    },
+  }),
+  limits: { fileSize: GIS_UPLOAD_MAX_BYTES },
+});
+
+/** 标准 8-4-4-4-12 十六进制 UUID（不强制 RFC 版本/变体位，兼容各运行时生成的 id） */
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function readLayerId(req) {
+  const q = req.query?.layerId;
+  const fromQuery = Array.isArray(q) ? q[0] : q;
+  const fromBody = req.body?.layerId;
+  const fromHeader = req.headers['x-layer-id'];
+  return String(fromQuery ?? fromBody ?? fromHeader ?? '').trim();
+}
+
+/** GIS 图层文件 → 项目目录 gis/uploads/<layerId>/ */
+app.post('/api/projects/:id/gis/upload', gisUpload.single('file'), async (req, res) => {
+  try {
+    const project = await registry.getProject(DATA_DIR, req.params.id);
+    if (!project) {
+      if (req.file?.path) await fs.unlink(req.file.path).catch(() => {});
+      return jsonError(res, 404, 'project not found', 'NOT_FOUND');
+    }
+    if (project.type !== 'gis') {
+      if (req.file?.path) await fs.unlink(req.file.path).catch(() => {});
+      return jsonError(res, 400, 'not a gis project', 'VALIDATION');
+    }
+    const layerId = readLayerId(req);
+    if (!layerId) {
+      if (req.file?.path) await fs.unlink(req.file.path).catch(() => {});
+      return jsonError(res, 400, 'layerId required (use ?layerId= or X-Layer-Id)', 'VALIDATION');
+    }
+    if (!UUID_RE.test(layerId)) {
+      if (req.file?.path) await fs.unlink(req.file.path).catch(() => {});
+      return jsonError(res, 400, 'invalid layerId', 'VALIDATION');
+    }
+    const file = req.file;
+    if (!file) return jsonError(res, 400, 'file required (multipart field name: file)', 'VALIDATION');
+    const projectRoot = path.join(DATA_DIR, 'projects', project.id);
+    const safeOriginal = path.basename(String(file.originalname || 'file').replace(/[/\\?*|<>:"]/g, '_')).slice(0, 220);
+    const relSeg = path.posix.join('gis', 'uploads', layerId);
+    const destDir = projectFs.safeResolveUnder(projectRoot, relSeg);
+    if (!destDir) {
+      await fs.unlink(file.path).catch(() => {});
+      return jsonError(res, 400, 'invalid path', 'VALIDATION');
+    }
+    await fs.mkdir(destDir, { recursive: true });
+    const destPath = path.join(destDir, safeOriginal);
+    await moveTempToProject(file.path, destPath);
+    const relativePath = path.posix.join('gis', 'uploads', layerId, safeOriginal);
+    const st = await fs.stat(destPath);
+    let gis = null;
+    if (['.tif', '.tiff'].includes(path.extname(safeOriginal).toLowerCase())) {
+      gis = await extractGeoTiffMeta(destPath);
+    }
+    res.json({
+      relativePath,
+      storedName: safeOriginal,
+      sizeBytes: st.size,
+      mtime: st.mtime.toISOString(),
+      gis,
+    });
+  } catch (e) {
+    if (req.file?.path) await fs.unlink(req.file.path).catch(() => {});
+    jsonError(res, 500, e.message || 'internal error', 'INTERNAL');
+  }
+});
+
+/** GeoTIFF 金字塔：gdaladdo 生成内部 overview */
+app.post('/api/projects/:id/gis/layers/:layerId/pyramid/generate', async (req, res) => {
+  try {
+    const project = await registry.getProject(DATA_DIR, req.params.id);
+    if (!project) return jsonError(res, 404, 'project not found', 'NOT_FOUND');
+    if (project.type !== 'gis') return jsonError(res, 400, 'not a gis project', 'VALIDATION');
+    const layerId = String(req.params.layerId || '').trim();
+    if (!UUID_RE.test(layerId)) return jsonError(res, 400, 'invalid layerId', 'VALIDATION');
+    const layer = (project.settings?.gis?.layers || []).find((l) => l.id === layerId);
+    if (!layer?.uploadRelPath) return jsonError(res, 404, 'layer not found', 'NOT_FOUND');
+    const root = path.join(DATA_DIR, 'projects', project.id);
+    const abs = projectFs.safeResolveUnder(root, layer.uploadRelPath);
+    if (!abs) return jsonError(res, 400, 'invalid path', 'VALIDATION');
+    const ext = path.extname(abs).toLowerCase();
+    if (ext !== '.tif' && ext !== '.tiff') {
+      return jsonError(res, 400, 'only GeoTIFF supports pyramid', 'VALIDATION');
+    }
+    await generatePyramid(abs);
+    const updated = await refreshGisLayerUploadMeta(project.id, layerId);
+    res.json({ project: updated });
+  } catch (e) {
+    if (e.code === 'GDAL_MISSING' || e.code === 'GDAL_FAILED') {
+      return jsonError(res, 501, e.message || 'gdaladdo failed', e.code);
+    }
+    if (e.code === 'NOT_FOUND') return jsonError(res, 404, e.message, 'NOT_FOUND');
+    if (e.code === 'VALIDATION') return jsonError(res, 400, e.message, 'VALIDATION');
+    jsonError(res, 500, e.message || 'internal error', 'INTERNAL');
+  }
+});
+
+/** 删除 GeoTIFF 内部金字塔 */
+app.delete('/api/projects/:id/gis/layers/:layerId/pyramid', async (req, res) => {
+  try {
+    const project = await registry.getProject(DATA_DIR, req.params.id);
+    if (!project) return jsonError(res, 404, 'project not found', 'NOT_FOUND');
+    if (project.type !== 'gis') return jsonError(res, 400, 'not a gis project', 'VALIDATION');
+    const layerId = String(req.params.layerId || '').trim();
+    if (!UUID_RE.test(layerId)) return jsonError(res, 400, 'invalid layerId', 'VALIDATION');
+    const layer = (project.settings?.gis?.layers || []).find((l) => l.id === layerId);
+    if (!layer?.uploadRelPath) return jsonError(res, 404, 'layer not found', 'NOT_FOUND');
+    const root = path.join(DATA_DIR, 'projects', project.id);
+    const abs = projectFs.safeResolveUnder(root, layer.uploadRelPath);
+    if (!abs) return jsonError(res, 400, 'invalid path', 'VALIDATION');
+    const ext = path.extname(abs).toLowerCase();
+    if (ext !== '.tif' && ext !== '.tiff') {
+      return jsonError(res, 400, 'only GeoTIFF supports pyramid', 'VALIDATION');
+    }
+    await deletePyramid(abs);
+    const updated = await refreshGisLayerUploadMeta(project.id, layerId);
+    res.json({ project: updated });
+  } catch (e) {
+    if (e.code === 'GDAL_MISSING' || e.code === 'GDAL_FAILED') {
+      return jsonError(res, 501, e.message || 'gdaladdo failed', e.code);
+    }
+    if (e.code === 'NOT_FOUND') return jsonError(res, 404, e.message, 'NOT_FOUND');
+    if (e.code === 'VALIDATION') return jsonError(res, 400, e.message, 'VALIDATION');
+    jsonError(res, 500, e.message || 'internal error', 'INTERNAL');
+  }
+});
+
+/**
+ * 拉取 XYZ 栅格瓦片（多源回退：部分网络无法访问 tile.openstreetmap.org）
+ */
+function httpsGetTileBuffer(hostname, pathStr, timeoutMs = 12000) {
+  return new Promise((resolve, reject) => {
+    const req = https.request(
+      {
+        hostname,
+        path: pathStr,
+        method: 'GET',
+        headers: {
+          'User-Agent': `BigDataServer/${VERSION} (GIS TMS preview)`,
+          Accept: 'image/png,image/webp,image/jpeg,*/*',
+        },
+        timeout: timeoutMs,
+      },
+      (r) => {
+        if (r.statusCode !== 200) {
+          r.resume();
+          reject(new Error(`${hostname} HTTP ${r.statusCode}`));
+          return;
+        }
+        const chunks = [];
+        r.on('data', (c) => chunks.push(c));
+        r.on('end', () => resolve(Buffer.concat(chunks)));
+      }
+    );
+    req.on('error', reject);
+    req.on('timeout', () => {
+      req.destroy();
+      reject(new Error('timeout'));
+    });
+    req.end();
+  });
+}
+
+async function fetchRasterTileWithFallback(zu, xu, yu) {
+  const attempts = [
+    () => httpsGetTileBuffer('tile.openstreetmap.org', `/${zu}/${xu}/${yu}.png`),
+    () => httpsGetTileBuffer('tile.openstreetmap.de', `/${zu}/${xu}/${yu}.png`),
+    () => httpsGetTileBuffer('a.tile.opentopomap.org', `/${zu}/${xu}/${yu}.png`),
+    () => httpsGetTileBuffer('a.basemaps.cartocdn.com', `/light_all/${zu}/${xu}/${yu}.png`),
+    () =>
+      httpsGetTileBuffer(
+        'server.arcgisonline.com',
+        `/ArcGIS/rest/services/World_Street_Map/MapServer/tile/${zu}/${yu}/${xu}`
+      ),
+  ];
+  const errs = [];
+  for (const run of attempts) {
+    try {
+      return await run();
+    } catch (e) {
+      errs.push(e.message || String(e));
+    }
+  }
+  throw new Error(`all tile sources failed (${errs.length}): ${errs.join(' | ')}`);
+}
+
+/** @type {Map<string, { running: boolean; cancelled: boolean; done: number; total: number; minZ: number; maxZ: number; error: string | null }>} */
+const tileWarmJobs = new Map();
+
+const TMS_TILE_WARM_MAX = 8000;
+
+const TMS_EXT_WHITELIST = new Set(['png', 'jpg', 'jpeg', 'webp']);
+
+function normalizeTmsTileExt(raw) {
+  const s = String(raw || 'png')
+    .replace(/^\./, '')
+    .toLowerCase()
+    .trim();
+  if (!s || !/^[a-z0-9]{2,5}$/.test(s)) return 'png';
+  return TMS_EXT_WHITELIST.has(s) ? s : 'png';
+}
+
+function tmsExtMatchesProject(project, reqExt) {
+  const want = normalizeTmsTileExt(project.settings?.gis?.tmsTileExt);
+  const got = normalizeTmsTileExt(reqExt);
+  return want === got;
+}
+
+/**
+ * 重新读取图层 GeoTIFF 元数据并写回 project.json（金字塔生成/删除后调用）
+ */
+async function refreshGisLayerUploadMeta(projectId, layerId) {
+  const project = await registry.getProject(DATA_DIR, projectId);
+  if (!project || project.type !== 'gis') {
+    const e = new Error('project not found');
+    e.code = 'NOT_FOUND';
+    throw e;
+  }
+  const layers = project.settings?.gis?.layers || [];
+  const layer = layers.find((l) => l.id === layerId);
+  if (!layer?.uploadRelPath) {
+    const e = new Error('layer not found');
+    e.code = 'NOT_FOUND';
+    throw e;
+  }
+  const root = path.join(DATA_DIR, 'projects', projectId);
+  const abs = projectFs.safeResolveUnder(root, layer.uploadRelPath);
+  if (!abs) {
+    const e = new Error('invalid path');
+    e.code = 'VALIDATION';
+    throw e;
+  }
+  await fs.access(abs);
+  const st = await fs.stat(abs);
+  const ext = path.extname(abs).toLowerCase();
+  if (ext !== '.tif' && ext !== '.tiff') {
+    const e = new Error('not a GeoTIFF');
+    e.code = 'VALIDATION';
+    throw e;
+  }
+  const gis = await extractGeoTiffMeta(abs);
+  const newLayers = layers.map((l) =>
+    l.id === layerId
+      ? {
+          ...l,
+          uploadMeta: {
+            ...l.uploadMeta,
+            sizeBytes: st.size,
+            mtime: st.mtime.toISOString(),
+            gis,
+          },
+        }
+      : l
+  );
+  return registry.updateProject(DATA_DIR, projectId, { settings: { gis: { layers: newLayers } } });
+}
+
+/**
+ * 后台预热：按 z 范围写入 gis/tile-cache/mercator/...（已存在则跳过）。
+ */
+async function runTileWarmJob(projectId, project, projectRootAbs, minZ, maxZ) {
+  const state = tileWarmJobs.get(projectId);
+  if (!state) return;
+  try {
+    for (let z = minZ; z <= maxZ; z += 1) {
+      const n = 2 ** z;
+      for (let x = 0; x < n; x += 1) {
+        for (let y = 0; y < n; y += 1) {
+          if (state.cancelled) {
+            return;
+          }
+          const hit = await readMercatorTile(projectRootAbs, z, x, y);
+          if (hit) {
+            state.done += 1;
+            await new Promise((r) => setImmediate(r));
+            continue;
+          }
+          const buf = await renderProjectMapTile(project, projectRootAbs, z, x, y, () =>
+            fetchRasterTileWithFallback(z, x, y)
+          );
+          await writeMercatorTile(projectRootAbs, z, x, y, buf);
+          state.done += 1;
+          await new Promise((r) => setImmediate(r));
+        }
+      }
+    }
+  } catch (e) {
+    state.error = e.message || String(e);
+  } finally {
+    state.running = false;
+  }
+}
+
+/**
+ * @param {import('express').Response} res
+ * @param {{ project?: object; projectRootAbs?: string; diskCache?: boolean }} [opts]
+ */
+async function proxyOsmTile(z, x, y, res, opts = {}) {
+  const { project, projectRootAbs, diskCache } = opts;
+  const coords = validateTileCoords(z, x, y);
+  if (!coords) {
+    return jsonError(res, 400, 'invalid tile', 'VALIDATION');
+  }
+  const { z: zu, x: xu, y: yu } = coords;
+
+  if (diskCache && project && projectRootAbs) {
+    const hit = await readMercatorTile(projectRootAbs, zu, xu, yu);
+    if (hit) {
+      res.setHeader('Content-Type', 'image/png');
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      res.send(hit);
+      return;
+    }
+  }
+
+  let buf;
+  try {
+    if (project && projectRootAbs) {
+      buf = await renderProjectMapTile(project, projectRootAbs, zu, xu, yu, () =>
+        fetchRasterTileWithFallback(zu, xu, yu)
+      );
+    } else {
+      buf = await fetchRasterTileWithFallback(zu, xu, yu);
+    }
+  } catch (e) {
+    return jsonError(res, 502, e.message || 'tile upstream error', 'BAD_GATEWAY');
+  }
+
+  if (diskCache && project && projectRootAbs) {
+    try {
+      await writeMercatorTile(projectRootAbs, zu, xu, yu, buf);
+    } catch {
+      /* 仍返回已渲染瓦片 */
+    }
+  }
+
+  res.setHeader('Content-Type', 'image/png');
+  res.setHeader(
+    'Cache-Control',
+    diskCache ? 'public, max-age=31536000, immutable' : 'public, max-age=86400'
+  );
+  res.send(buf);
+}
+
+/**
+ * XYZ 栅格瓦片（与 MapLibre 默认 {z}/{x}/{y} 一致）。
+ * 启用 TMS 后：按项目可见图层即时合成 PNG（OSM + GeoTIFF 等，见 gisProjectTile.js）。
+ * 后缀由项目设置 `settings.gis.tmsTileExt` 决定（默认 png），响应体恒为 PNG。
+ */
+app.get('/api/projects/:projectId/gis/xyz/:z/:x/:y.:ext', async (req, res) => {
+  try {
+    const project = await registry.getProject(DATA_DIR, req.params.projectId);
+    if (!project) return jsonError(res, 404, 'project not found', 'NOT_FOUND');
+    if (project.type !== 'gis') return jsonError(res, 400, 'not a gis project', 'VALIDATION');
+    if (!project.settings?.gis?.tmsEnabled) {
+      return jsonError(res, 403, 'TMS service not started', 'FORBIDDEN');
+    }
+    if (!tmsExtMatchesProject(project, req.params.ext)) {
+      return jsonError(res, 404, 'tile extension mismatch', 'NOT_FOUND');
+    }
+    const diskCache = project.settings?.gis?.tmsForceCache === true;
+    const projectRootAbs = path.join(DATA_DIR, 'projects', project.id);
+    await proxyOsmTile(req.params.z, req.params.x, req.params.y, res, {
+      project,
+      projectRootAbs,
+      diskCache,
+    });
+  } catch (e) {
+    jsonError(res, 500, e.message || 'internal error', 'INTERNAL');
+  }
+});
+
+/** TMS：y 为底端原点（与 XYZ 的 y 相反） */
+app.get('/api/projects/:projectId/gis/tms/:z/:x/:y.:ext', async (req, res) => {
+  try {
+    const project = await registry.getProject(DATA_DIR, req.params.projectId);
+    if (!project) return jsonError(res, 404, 'project not found', 'NOT_FOUND');
+    if (project.type !== 'gis') return jsonError(res, 400, 'not a gis project', 'VALIDATION');
+    if (!project.settings?.gis?.tmsEnabled) {
+      return jsonError(res, 403, 'TMS service not started', 'FORBIDDEN');
+    }
+    if (!tmsExtMatchesProject(project, req.params.ext)) {
+      return jsonError(res, 404, 'tile extension mismatch', 'NOT_FOUND');
+    }
+    const z = Number(req.params.z);
+    const x = Number(req.params.x);
+    const yTms = Number(req.params.y);
+    if (!Number.isInteger(z) || z < 0 || z > 22) {
+      return jsonError(res, 400, 'invalid z', 'VALIDATION');
+    }
+    const n = 2 ** z;
+    if (!Number.isInteger(x) || x < 0 || x >= n || !Number.isInteger(yTms) || yTms < 0 || yTms >= n) {
+      return jsonError(res, 400, 'invalid tile', 'VALIDATION');
+    }
+    const yXyz = n - 1 - yTms;
+    const diskCache = project.settings?.gis?.tmsForceCache === true;
+    const projectRootAbs = path.join(DATA_DIR, 'projects', project.id);
+    await proxyOsmTile(String(z), String(x), String(yXyz), res, {
+      project,
+      projectRootAbs,
+      diskCache,
+    });
+  } catch (e) {
+    jsonError(res, 500, e.message || 'internal error', 'INTERNAL');
+  }
+});
+
+/** 按需磁盘缓存：预热任务（后台写入 gis/tile-cache/mercator/…） */
+app.post('/api/projects/:projectId/gis/tile-cache/warm', async (req, res) => {
+  try {
+    const project = await registry.getProject(DATA_DIR, req.params.projectId);
+    if (!project) return jsonError(res, 404, 'project not found', 'NOT_FOUND');
+    if (project.type !== 'gis') return jsonError(res, 400, 'not a gis project', 'VALIDATION');
+    if (!project.settings?.gis?.tmsEnabled) {
+      return jsonError(res, 400, 'start TMS first', 'VALIDATION');
+    }
+    if (!project.settings?.gis?.tmsForceCache) {
+      return jsonError(res, 400, 'enable disk tile cache first', 'VALIDATION');
+    }
+    const prev = tileWarmJobs.get(project.id);
+    if (prev?.running) {
+      return jsonError(res, 409, 'warm job already running', 'CONFLICT');
+    }
+    const minZ = Math.max(0, Math.min(22, Number(req.body?.minZ ?? 0)));
+    const maxZ = Math.max(minZ, Math.min(22, Number(req.body?.maxZ ?? 4)));
+    const total = countTilesInRange(minZ, maxZ);
+    if (total > TMS_TILE_WARM_MAX) {
+      return jsonError(
+        res,
+        400,
+        `tile count ${total} exceeds ${TMS_TILE_WARM_MAX}, lower maxZ`,
+        'VALIDATION'
+      );
+    }
+    const state = {
+      running: true,
+      cancelled: false,
+      done: 0,
+      total,
+      minZ,
+      maxZ,
+      error: null,
+    };
+    tileWarmJobs.set(project.id, state);
+    const projectRootAbs = path.join(DATA_DIR, 'projects', project.id);
+    const p = { ...project };
+    setImmediate(() => runTileWarmJob(project.id, p, projectRootAbs, minZ, maxZ));
+    res.json({ ok: true, total, minZ, maxZ });
+  } catch (e) {
+    jsonError(res, 500, e.message || 'internal error', 'INTERNAL');
+  }
+});
+
+app.get('/api/projects/:projectId/gis/tile-cache/warm/status', async (req, res) => {
+  try {
+    const project = await registry.getProject(DATA_DIR, req.params.projectId);
+    if (!project) return jsonError(res, 404, 'project not found', 'NOT_FOUND');
+    const st = tileWarmJobs.get(project.id);
+    if (!st) {
+      return res.json({
+        active: false,
+        done: 0,
+        total: 0,
+        error: null,
+      });
+    }
+    res.json({
+      active: st.running,
+      cancelled: st.cancelled,
+      done: st.done,
+      total: st.total,
+      minZ: st.minZ,
+      maxZ: st.maxZ,
+      error: st.error,
+    });
+  } catch (e) {
+    jsonError(res, 500, e.message || 'internal error', 'INTERNAL');
+  }
+});
+
+app.post('/api/projects/:projectId/gis/tile-cache/warm/stop', async (req, res) => {
+  try {
+    const project = await registry.getProject(DATA_DIR, req.params.projectId);
+    if (!project) return jsonError(res, 404, 'project not found', 'NOT_FOUND');
+    const st = tileWarmJobs.get(project.id);
+    if (st) st.cancelled = true;
+    res.json({ ok: true });
+  } catch (e) {
     jsonError(res, 500, e.message || 'internal error', 'INTERNAL');
   }
 });
@@ -705,6 +1231,14 @@ app.post('/api/projects/:id/fs/upload-chunk', chunkMulter.single('chunk'), async
 
 app.use((err, req, res, next) => {
   if (err instanceof multer.MulterError) {
+    if (err.code === 'LIMIT_FILE_SIZE') {
+      return jsonError(
+        res,
+        400,
+        `file too large (GIS max ${GIS_UPLOAD_MAX_BYTES} bytes; set env GIS_UPLOAD_MAX_BYTES to increase)`,
+        'MULTER'
+      );
+    }
     return jsonError(res, 400, err.message || 'upload error', 'MULTER');
   }
   next(err);
