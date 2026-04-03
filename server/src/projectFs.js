@@ -165,6 +165,71 @@ async function removeEntry(projectRoot, rel) {
   }
 }
 
+/**
+ * 规范化 URL 中的相对路径（NFC；必要时解码仍含 % 的片段）。
+ * @param {string} rest
+ */
+function normalizeIncomingRel(rest) {
+  let s = rest == null || rest === '' ? 'index.html' : String(rest);
+  try {
+    if (/%[0-9A-Fa-f]{2}/.test(s)) {
+      s = decodeURIComponent(s);
+    }
+  } catch {
+    /* 保持原样 */
+  }
+  return s.normalize('NFC');
+}
+
+/**
+ * 解析静态资源绝对路径：先直接 safeResolveUnder，失败则按目录逐级用 readdir
+ * 匹配真实文件名（解决 NFC/NFD 与磁盘不一致导致的 404）。
+ * @param {string} projectRoot
+ * @param {string} restRaw URL 中 projectId 之后的相对路径
+ * @returns {Promise<string|null>}
+ */
+async function resolveStaticFilePath(projectRoot, restRaw) {
+  const rel = normalizeIncomingRel(restRaw);
+  const direct = safeResolveUnder(projectRoot, rel);
+  if (!direct) return null;
+  try {
+    await fs.stat(direct);
+    return direct;
+  } catch (e) {
+    if (e && e.code !== 'ENOENT') throw e;
+  }
+  const srel = safeRelative(rel);
+  if (srel === null) return null;
+  const segments = String(srel)
+    .split(/[/\\]+/)
+    .filter((p) => p && p !== '.');
+  if (!segments.length) return null;
+
+  const rr = path.resolve(projectRoot);
+  let cur = rr;
+  for (const seg of segments) {
+    let names;
+    try {
+      names = await fs.readdir(cur);
+    } catch {
+      return null;
+    }
+    const wantNfc = seg.normalize('NFC');
+    const wantNfd = seg.normalize('NFD');
+    let hit = names.find((n) => n === seg);
+    if (!hit) hit = names.find((n) => n.normalize('NFC') === wantNfc);
+    if (!hit) hit = names.find((n) => n.normalize('NFD') === wantNfd);
+    if (!hit) return null;
+    cur = path.join(cur, hit);
+  }
+  try {
+    await fs.stat(cur);
+    return cur;
+  } catch {
+    return null;
+  }
+}
+
 module.exports = {
   safeRelative,
   safeResolveUnder,
@@ -173,4 +238,6 @@ module.exports = {
   mkdirUnder,
   removeEntry,
   renameEntry,
+  normalizeIncomingRel,
+  resolveStaticFilePath,
 };

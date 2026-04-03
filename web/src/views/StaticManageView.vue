@@ -57,7 +57,7 @@
 
       <div v-show="tab === 'files'" class="tab-panel" role="tabpanel">
         <p class="muted sm">{{ t('static.filesHint') }}</p>
-        <FileExplorer :project-id="project.id" :storage-path="project.storagePath" />
+        <FileExplorer :project-id="project.id" />
       </div>
     </template>
   </div>

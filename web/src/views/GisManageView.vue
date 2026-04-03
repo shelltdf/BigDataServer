@@ -1,29 +1,53 @@
 <template>
   <div class="panel gis-panel">
     <p class="back">
-      <router-link to="/admin">← 返回项目列表</router-link>
+      <router-link to="/admin">← {{ t('gis.back') }}</router-link>
     </p>
-    <h1>GIS 服务 — 管理</h1>
-    <p v-if="loading" class="muted">加载中…</p>
+    <h1>{{ t('gis.title') }}</h1>
+    <p v-if="loading" class="muted">{{ t('common.loading') }}</p>
     <p v-else-if="error" class="error">{{ error }}</p>
     <template v-else-if="project">
-      <p class="muted intro">
-        GIS 数据编辑器：左侧管理图层，中间为 <strong>4:3</strong> 视口（2D/3D 可切换），右侧编辑选中图层属性；保存后写入
-        <code>project.json</code>。
-      </p>
+      <div class="tabs" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          :aria-selected="tab === 'layers'"
+          class="tab"
+          :class="{ active: tab === 'layers' }"
+          @click="tab = 'layers'"
+        >
+          {{ t('gis.tabLayers') }}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          :aria-selected="tab === 'settings'"
+          class="tab"
+          :class="{ active: tab === 'settings' }"
+          @click="tab = 'settings'"
+        >
+          {{ t('gis.tabSettings') }}
+        </button>
+      </div>
 
-      <dl class="paths">
-        <div>
-          <dt>项目存储（绝对路径）</dt>
-          <dd>{{ project.storagePath }}</dd>
-        </div>
-        <div>
-          <dt>项目配置文件</dt>
-          <dd>{{ project.configPath }}</dd>
-        </div>
-      </dl>
+      <div v-show="tab === 'settings'" class="tab-panel" role="tabpanel">
+        <p class="muted sm">{{ t('gis.settingsPathHint') }}</p>
+        <dl class="paths">
+          <div>
+            <dt>{{ t('static.storage') }}</dt>
+            <dd>{{ project.storagePath }}</dd>
+          </div>
+          <div>
+            <dt>{{ t('static.config') }}</dt>
+            <dd>{{ project.configPath }}</dd>
+          </div>
+        </dl>
+      </div>
 
-      <GisEditorWorkspace :project="project" @saved="onSaved" />
+      <div v-show="tab === 'layers'" class="tab-panel" role="tabpanel">
+        <p class="muted intro">{{ t('gis.intro') }}</p>
+        <GisEditorWorkspace :project="project" @saved="onSaved" />
+      </div>
     </template>
   </div>
 </template>
@@ -33,6 +57,11 @@ import { onMounted, ref } from 'vue';
 import { useRoute } from 'vue-router';
 import GisEditorWorkspace from '../components/GisEditorWorkspace.vue';
 import { fetchProject, type Project } from '../api';
+import { useI18n } from '../i18n';
+
+const { t } = useI18n();
+
+const tab = ref<'layers' | 'settings'>('layers');
 
 const route = useRoute();
 const id = String(route.params.id || '');
@@ -47,13 +76,13 @@ async function load() {
   try {
     const p = await fetchProject(id);
     if (p.type !== 'gis') {
-      error.value = '该项目不是 GIS 类型';
+      error.value = t('gis.notGis');
       project.value = null;
       return;
     }
     project.value = p;
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '加载失败';
+    error.value = e instanceof Error ? e.message : t('dashboard.loadError');
     project.value = null;
   } finally {
     loading.value = false;
@@ -74,9 +103,37 @@ onMounted(load);
 .back a {
   color: #0ea5e9;
 }
+.tabs {
+  display: flex;
+  gap: 0;
+  margin: 16px 0 0;
+  border-bottom: 2px solid #e2e8f0;
+}
+.tab {
+  font: inherit;
+  font-weight: 700;
+  padding: 10px 18px;
+  border: none;
+  background: transparent;
+  color: #64748b;
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -2px;
+}
+.tab:hover {
+  color: #0f172a;
+}
+.tab.active {
+  color: #0284c7;
+  border-bottom-color: #0284c7;
+}
+.tab-panel {
+  padding-top: 16px;
+}
 .intro {
   max-width: 900px;
   line-height: 1.5;
+  margin-bottom: 12px;
 }
 .intro code {
   font-size: 0.9em;
@@ -100,5 +157,12 @@ onMounted(load);
 }
 .gis-panel {
   max-width: none;
+}
+.muted.sm {
+  font-size: 13px;
+  margin-bottom: 10px;
+}
+.error {
+  color: #b91c1c;
 }
 </style>

@@ -18,7 +18,7 @@
           {{ node.expanded ? '▼' : '▶' }}
         </button>
         <span v-else class="tw-spacer" />
-        <span class="tw-ico">{{ node.kind === 'directory' ? '📁' : '📄' }}</span>
+        <span class="tw-ico">{{ treeDirIcon(node) }}</span>
         <span class="tw-name">{{ node.name }}</span>
       </div>
       <FsTreeNode
@@ -26,18 +26,11 @@
         :nodes="node.children"
         :depth="depth + 1"
         :selected-path="selectedPath"
-        :empty-label="emptyLabel"
         @select="$emit('select', $event)"
         @toggle="$emit('toggle', $event)"
         @activate="$emit('activate', $event)"
         @contextmenu="(n, ev) => $emit('contextmenu', n, ev)"
       />
-      <p
-        v-else-if="node.kind === 'directory' && node.expanded && node.loaded && (!node.children || node.children.length === 0)"
-        class="tree-empty"
-      >
-        {{ emptyLabel }}
-      </p>
     </li>
   </ul>
 </template>
@@ -46,16 +39,11 @@
 import type { TreeNode } from './fsTreeTypes';
 import FsTreeNode from './FsTreeNode.vue';
 
-withDefaults(
-  defineProps<{
-    nodes: TreeNode[];
-    depth: number;
-    selectedPath: string;
-    /** Label when an expanded folder has no subfolders */
-    emptyLabel?: string;
-  }>(),
-  { emptyLabel: '（空）' }
-);
+defineProps<{
+  nodes: TreeNode[];
+  depth: number;
+  selectedPath: string;
+}>();
 
 defineEmits<{
   select: [node: TreeNode];
@@ -69,6 +57,13 @@ function showDirToggle(node: TreeNode): boolean {
   if (node.kind !== 'directory') return false;
   if (!node.loaded) return true;
   return !!(node.children && node.children.length > 0);
+}
+
+/** 已加载且无子文件夹：📂；未加载或仍有子文件夹：📁；文件：📄 */
+function treeDirIcon(node: TreeNode): string {
+  if (node.kind !== 'directory') return '📄';
+  if (!node.loaded) return '📁';
+  return node.children && node.children.length > 0 ? '📁' : '📂';
 }
 </script>
 
@@ -128,10 +123,5 @@ function showDirToggle(node: TreeNode): boolean {
 .tw-name {
   word-break: break-all;
   color: #0f172a;
-}
-.tree-empty {
-  margin: 4px 0 8px 28px;
-  font-size: 12px;
-  color: #94a3b8;
 }
 </style>

@@ -1,4 +1,5 @@
 const path = require('path');
+const os = require('os');
 const crypto = require('crypto');
 const fs = require('fs/promises');
 const fssync = require('fs');
@@ -102,6 +103,116 @@ app.get('/api/server/info', async (req, res) => {
       serverConfig,
     });
   } catch (e) {
+    jsonError(res, 500, e.message || 'internal error', 'INTERNAL');
+  }
+});
+
+function getListenPort() {
+  return Number(process.env.PORT) || 3000;
+}
+
+/** 选取非回环 IPv4，优先常见私网段，用于局域网链接基址 */
+function pickLanIPv4Address() {
+  const nets = os.networkInterfaces();
+  const candidates = [];
+  for (const name of Object.keys(nets)) {
+    for (const net of nets[name] || []) {
+      const fam = net.family;
+      const isV4 = fam === 'IPv4' || fam === 4;
+      if (!isV4 || net.internal) continue;
+      if (typeof net.address === 'string') candidates.push(net.address);
+    }
+  }
+  const score = (ip) => {
+    if (ip.startsWith('192.168.')) return 300;
+    if (ip.startsWith('10.')) return 200;
+    const m = /^172\.(\d+)\./.exec(ip);
+    if (m) {
+      const n = Number(m[1]);
+      if (n >= 16 && n <= 31) return 100;
+    }
+    return 50;
+  };
+  candidates.sort((a, b) => score(b) - score(a));
+  return candidates[0] || null;
+}
+
+/** 三种访问基址均由服务端计算：本机 loopback、局域网网卡 IP、公网（环境变量或 Host） */
+function computeLinkTriple(req) {
+  const port = getListenPort();
+  const localhostOrigin = `http://127.0.0.1:${port}`;
+  const lanIp = pickLanIPv4Address();
+  const lanOrigin = lanIp ? `http://${lanIp}:${port}` : localhostOrigin;
+
+  let publicOrigin = null;
+  const envPub = (process.env.PUBLIC_BASE_URL || '').trim().replace(/\/+$/, '');
+  if (envPub) {
+    publicOrigin = /^https?:\/\//i.test(envPub) ? envPub : `https://${envPub}`;
+  } else {
+    const host = (req.get('x-forwarded-host') || req.get('host') || '').trim();
+    const rawProto = (req.get('x-forwarded-proto') || req.protocol || 'http').split(',')[0].trim();
+    const proto = rawProto === 'https' ? 'https' : 'http';
+    if (host && !/^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(host)) {
+      publicOrigin = `${proto}://${host}`;
+    }
+  }
+
+  return { port, localhostOrigin, lanOrigin, publicOrigin };
+}
+
+/**
+ * 静态文件「完整 URL」生成用（兼容旧前端）：基址列表
+ */
+app.get('/api/server/link-bases', (req, res) => {
+  try {
+    const triple = computeLinkTriple(req);
+    res.json({
+      port: triple.port,
+      localhostOrigin: triple.localhostOrigin,
+      lanOrigin: triple.lanOrigin,
+      publicOrigin: triple.publicOrigin,
+    });
+  } catch (e) {
+    jsonError(res, 500, e.message || 'internal error', 'INTERNAL');
+  }
+});
+
+/** 与前端 static URL 规则一致：/static/:projectId/... 目录带尾部 / */
+function staticAssetPath(projectId, rel, isDirectory) {
+  const id = String(projectId || '').trim();
+  if (!id) throw new Error('projectId required');
+  const raw = String(rel || '').replace(/\\/g, '/');
+  if (raw.includes('..') || raw.split('/').some((p) => p === '..')) {
+    throw new Error('invalid rel');
+  }
+  const parts = raw.split('/').filter(Boolean);
+  const enc = parts.map((p) => encodeURIComponent(p)).join('/');
+  let suffix = `/static/${encodeURIComponent(id)}`;
+  if (enc) suffix += `/${enc}`;
+  if (isDirectory && !suffix.endsWith('/')) suffix += '/';
+  return suffix;
+}
+
+/**
+ * 生成三种完整 URL（本机 / 局域网 / 公网），全部由服务端拼接，前端只展示
+ */
+app.get('/api/server/static-link-urls', (req, res) => {
+  try {
+    const projectId = String(req.query.projectId || '').trim();
+    const rel = String(req.query.rel || '').replace(/\\/g, '/');
+    const kind = req.query.kind === 'directory' ? 'directory' : 'file';
+    if (!projectId) return jsonError(res, 400, 'projectId required', 'VALIDATION');
+    const pathSuffix = staticAssetPath(projectId, rel, kind === 'directory');
+    const { localhostOrigin, lanOrigin, publicOrigin } = computeLinkTriple(req);
+    res.json({
+      localhostUrl: `${localhostOrigin}${pathSuffix}`,
+      lanUrl: `${lanOrigin}${pathSuffix}`,
+      publicUrl: publicOrigin ? `${publicOrigin}${pathSuffix}` : null,
+    });
+  } catch (e) {
+    if (e.message === 'projectId required' || e.message === 'invalid rel') {
+      return jsonError(res, 400, e.message, 'VALIDATION');
+    }
     jsonError(res, 500, e.message || 'internal error', 'INTERNAL');
   }
 });
@@ -567,13 +678,6 @@ app.use((err, req, res, next) => {
   next(err);
 });
 
-function safeResolveUnder(root, rel) {
-  const resolved = path.resolve(path.join(root, rel));
-  const rootResolved = path.resolve(root);
-  if (!resolved.startsWith(rootResolved)) return null;
-  return resolved;
-}
-
 app.get(/^\/static\/([^/]+)\/(.*)$/, async (req, res) => {
   try {
     const m = req.path.match(/^\/static\/([^/]+)\/(.*)$/);
@@ -585,8 +689,8 @@ app.get(/^\/static\/([^/]+)\/(.*)$/, async (req, res) => {
     }
     const rest = m[2] || 'index.html';
     const projectRoot = path.join(DATA_DIR, 'projects', project.id);
-    const target = safeResolveUnder(projectRoot, rest);
-    if (!target) return jsonError(res, 403, 'forbidden', 'FORBIDDEN');
+    const target = await projectFs.resolveStaticFilePath(projectRoot, rest);
+    if (!target) return jsonError(res, 404, 'not found', 'NOT_FOUND');
     const mimeByExt = {
       '.jpg': 'image/jpeg',
       '.jpeg': 'image/jpeg',

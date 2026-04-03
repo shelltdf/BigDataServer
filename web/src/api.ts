@@ -184,6 +184,38 @@ export async function fetchServerInfo(): Promise<ServerInfo> {
   return parseJson<ServerInfo>(res);
 }
 
+/** 静态资源基址（兼容） */
+export interface LinkBases {
+  port: number;
+  localhostOrigin?: string;
+  lanOrigin: string;
+  publicOrigin: string | null;
+}
+
+export async function fetchLinkBases(): Promise<LinkBases> {
+  const res = await fetch('/api/server/link-bases', { credentials: 'same-origin' });
+  if (!res.ok) throw new Error(`link-bases ${res.status}`);
+  return parseJson<LinkBases>(res);
+}
+
+/** 服务端生成的三种完整静态资源 URL */
+export interface StaticLinkUrls {
+  localhostUrl: string;
+  lanUrl: string;
+  publicUrl: string | null;
+}
+
+export async function fetchStaticLinkUrls(
+  projectId: string,
+  rel: string,
+  kind: 'file' | 'directory'
+): Promise<StaticLinkUrls> {
+  const q = new URLSearchParams({ projectId, rel, kind });
+  const res = await fetch(`/api/server/static-link-urls?${q}`, { credentials: 'same-origin' });
+  if (!res.ok) throw new Error(`static-link-urls ${res.status}`);
+  return parseJson<StaticLinkUrls>(res);
+}
+
 export async function patchServerMeta(meta: { description?: string }): Promise<ServerInfo['serverConfig']> {
   const res = await fetch('/api/server/config', {
     method: 'PATCH',

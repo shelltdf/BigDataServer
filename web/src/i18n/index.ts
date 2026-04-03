@@ -133,15 +133,12 @@ const en: Msg = {
   'explorer.uploaded': 'Uploaded',
   'explorer.items': 'items',
   'explorer.treeRoot': 'Project root',
-  'explorer.urlMode': 'Link type',
-  'explorer.urlMode.browser': 'This page (browser origin)',
-  'explorer.urlMode.lan': 'LAN base URL',
-  'explorer.urlMode.public': 'Public base URL',
-  'explorer.urlMode.local': 'Local disk path',
-  'explorer.urlLanHint':
-    'Enter how you open this server on the LAN (e.g. http://192.168.1.10:8080). Saved in this browser.',
-  'explorer.urlPublicHint': 'Enter your public / reverse-proxy origin. Saved in this browser.',
-  'explorer.urlLocalNoStorage': 'Local path needs project storage path from the server (shown on the page above).',
+  'explorer.urlMode': 'Link URL style',
+  'explorer.urlMode.localhost': 'Localhost (127.0.0.1)',
+  'explorer.urlMode.lan': 'LAN (router / subnet IP)',
+  'explorer.urlMode.public': 'Public internet',
+  'explorer.urlLoading': 'Generating URL…',
+  'explorer.urlPublicFallback': 'No public base from server; showing LAN URL instead.',
   'explorer.fullUrl': 'Full URL / path',
   'explorer.uploadNote':
     'Small files: multipart upload. Files ≥ 3 MB: chunked upload (resumable session while the page is open). Not gzip-compressed by default.',
@@ -190,6 +187,15 @@ const en: Msg = {
   'static.tabFiles': 'Files',
   'static.tabSettings': 'Service settings',
 
+  'gis.title': 'GIS service — Manage',
+  'gis.back': '← Back to projects',
+  'gis.tabLayers': 'Layers',
+  'gis.tabSettings': 'Service settings',
+  'gis.settingsPathHint': 'Project storage and config paths on this machine (read-only).',
+  'gis.intro':
+    'Edit layers on the left, 4:3 viewport (2D/3D) in the center, layer properties on the right; saved to project.json.',
+  'gis.notGis': 'This project is not a GIS project.',
+
   'dashboard.title': 'Server dashboard',
   'dashboard.subtitle': 'Live metrics and visit heatmaps. Open project admin from the top right.',
   'dashboard.pollInterval': 'Refresh interval',
@@ -232,7 +238,12 @@ const en: Msg = {
   'dashboard.geoEmpty': 'No regional data yet.',
   'dashboard.geoTotal': '{n} resolved visits in total.',
   'dashboard.geoMapHint':
-    'Flat world map (equirectangular): bubble size and color reflect relative volume (approximate country centers).',
+    'Country outlines from Natural Earth 110m (equirectangular). Fill intensity reflects relative visits; no data uses a dim base.',
+  'dashboard.geoLocYou':
+    'Orange dot: your approximate position (browser geolocation). Amber outline: country/area containing that point.',
+  'dashboard.geoLocDenied': 'Location access denied — enable it in the browser to see your position on the map.',
+  'dashboard.geoLocFailed': 'Could not read your location.',
+  'dashboard.geoLocUnsupported': 'Geolocation is not available in this environment.',
   'dashboard.sec': 's',
   'dashboard.ms': 'ms',
 };
@@ -250,6 +261,15 @@ const zh: Msg = {
   'static.title': '静态文件服务 — 管理',
   'static.tabFiles': '文件管理',
   'static.tabSettings': '服务设置',
+
+  'gis.title': 'GIS 服务 — 管理',
+  'gis.back': '← 返回项目列表',
+  'gis.tabLayers': '图层管理',
+  'gis.tabSettings': '服务设置',
+  'gis.settingsPathHint': '以下为项目在本机上的存储与配置文件路径（只读展示）。',
+  'gis.intro':
+    'GIS 数据编辑器：左侧管理图层，中间为 4:3 视口（2D/3D 可切换），右侧编辑图层属性；保存后写入 project.json。',
+  'gis.notGis': '该项目不是 GIS 类型。',
   'static.back': '← 返回项目列表',
   'static.public': '公开访问：',
   'static.storage': '项目存储（绝对路径）',
@@ -331,13 +351,11 @@ const zh: Msg = {
   'explorer.items': '项',
   'explorer.treeRoot': '项目根',
   'explorer.urlMode': '链接类型',
-  'explorer.urlMode.browser': '当前浏览器地址',
-  'explorer.urlMode.lan': '局域网基址',
-  'explorer.urlMode.public': '公网基址',
-  'explorer.urlMode.local': '本机磁盘路径',
-  'explorer.urlLanHint': '填写局域网访问本服务的根地址（如 http://192.168.1.10:8080），保存在本浏览器。',
-  'explorer.urlPublicHint': '填写公网或反向代理的根地址，保存在本浏览器。',
-  'explorer.urlLocalNoStorage': '本机路径需要上方展示的「项目存储」绝对路径；请从静态管理页进入。',
+  'explorer.urlMode.localhost': '本机 localhost 路径',
+  'explorer.urlMode.lan': '局域网（路由器/同网段）',
+  'explorer.urlMode.public': '公网路径',
+  'explorer.urlLoading': '正在生成链接…',
+  'explorer.urlPublicFallback': '服务端未配置公网基址时，用局域网链接代替显示。',
   'explorer.fullUrl': '完整 URL / 路径',
   'explorer.uploadNote':
     '小文件走 multipart；单文件 ≥ 3 MB 自动分片上传（同一会话内可续传，勿中途关闭页面）。默认不对整文件做 gzip。',
@@ -420,7 +438,13 @@ const zh: Msg = {
   'dashboard.geoHint': '按访客 IP 推断的国家/地区聚合（近累计）。需服务端启用 geoip；内网或未知 IP 可能记为 Local。',
   'dashboard.geoEmpty': '暂无地区数据',
   'dashboard.geoTotal': '共 {n} 次可解析访问。',
-  'dashboard.geoMapHint': '平面世界示意图（等距圆柱投影）：圆点大小与颜色表示相对访问量（国家中心为近似坐标）。',
+  'dashboard.geoMapHint':
+    '国家边界来自 Natural Earth 110m（等距圆柱投影）。填色深浅表示相对访问量；无数据国家为暗底。',
+  'dashboard.geoLocYou':
+    '橙色圆点：浏览器定位的大致位置；琥珀色描边：该点所在国家/地区（与下方访问量统计无关）。',
+  'dashboard.geoLocDenied': '未获得定位权限 — 请在浏览器设置中允许本站使用位置后刷新。',
+  'dashboard.geoLocFailed': '无法获取当前位置。',
+  'dashboard.geoLocUnsupported': '当前环境不支持地理定位。',
   'dashboard.sec': '秒',
   'dashboard.ms': '毫秒',
 };
