@@ -327,6 +327,17 @@
                 </button>
               </div>
               <p v-if="showPyramidActions && gisGdalAvailable === false" class="props-meta-warn">{{ t('gis.gdalMissing') }}</p>
+              <div v-if="pyramidStreaming" class="props-pyramid-stream">
+                <div
+                  class="props-pyramid-stream-track"
+                  role="progressbar"
+                  aria-busy="true"
+                  :aria-valuetext="t('gis.pyramidProgressRunning')"
+                >
+                  <div class="props-pyramid-stream-indeterminate" />
+                </div>
+                <pre class="props-pyramid-stream-log">{{ pyramidProgressLog || t('gis.pyramidProgressWaiting') }}</pre>
+              </div>
             </div>
           </div>
         </div>
@@ -436,6 +447,7 @@ import {
   getGisTileWarmStatus,
   patchProject,
   postGisPyramidGenerate,
+  postGisPyramidGenerateStream,
   postGisTileWarm,
   postGisTileWarmStop,
   uploadGisLayerFile,
@@ -479,6 +491,9 @@ const tmsSettingsOpen = ref(false);
 const tmsExtDraft = ref('png');
 const gisGdalAvailable = ref<boolean | null>(null);
 const pyramidBusy = ref(false);
+/** 生成金字塔 SSE 进行中：显示进度条与 gdaladdo 日志 */
+const pyramidStreaming = ref(false);
+const pyramidProgressLog = ref('');
 const uploadBusy = ref(false);
 
 const warmMinZ = ref(0);
@@ -839,15 +854,33 @@ async function onGeneratePyramid() {
   const layer = layers.value.find((l) => l.id === selectedLayerId.value);
   if (!layer) return;
   pyramidBusy.value = true;
+  pyramidStreaming.value = true;
+  pyramidProgressLog.value = '';
   footerMsg.value = null;
   try {
-    const updated = await postGisPyramidGenerate(props.project.id, layer.id);
+    let updated: Project;
+    try {
+      updated = await postGisPyramidGenerateStream(props.project.id, layer.id, (ev) => {
+        if (ev.type === 'log') {
+          pyramidProgressLog.value = (pyramidProgressLog.value + ev.line + '\n').slice(-12000);
+        }
+      });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : '';
+      if (msg.includes('stream ended without result') || msg.includes('no response body')) {
+        updated = await postGisPyramidGenerate(props.project.id, layer.id);
+      } else {
+        throw e;
+      }
+    }
     emit('saved', updated);
     footerMsg.value = t('gis.pyramidGenOk');
   } catch (e) {
     footerMsg.value = e instanceof Error ? e.message : t('gis.pyramidFail');
   } finally {
     pyramidBusy.value = false;
+    pyramidStreaming.value = false;
+    pyramidProgressLog.value = '';
   }
 }
 
@@ -1856,6 +1889,45 @@ async function emitSave() {
 }
 .btn-pyramid-danger:hover:not(:disabled) {
   background: #fecaca;
+}
+
+.props-pyramid-stream {
+  margin-top: 10px;
+}
+.props-pyramid-stream-track {
+  height: 6px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  overflow: hidden;
+}
+.props-pyramid-stream-indeterminate {
+  height: 100%;
+  width: 35%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #0ea5e9, #22c55e);
+  animation: gis-pyramid-indet 1.1s ease-in-out infinite;
+}
+@keyframes gis-pyramid-indet {
+  0% {
+    transform: translateX(-120%);
+  }
+  100% {
+    transform: translateX(380%);
+  }
+}
+.props-pyramid-stream-log {
+  margin: 8px 0 0;
+  max-height: 140px;
+  overflow: auto;
+  padding: 8px 10px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: #0f172a;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .gis-tms-modal {

@@ -6,7 +6,8 @@
   "main": "src/index.js",
   "scripts": {
     "start": "node src/index.js",
-    "test": "node --test test/smoke.test.js"
+    "test": "node --test test/smoke.test.js",
+    "vendor-gdal-copy": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/vendor-gdal-copy.ps1"
   },
   "engines": {
     "node": ">=18"

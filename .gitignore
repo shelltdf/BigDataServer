@@ -5,3 +5,13 @@ web/dist/
 .DS_Store
 .env
 .env.*
+
+# Vendored GDAL binaries (populate with npm run vendor-gdal-copy or manual copy)
+server/vendor/gdal/bin/*
+!server/vendor/gdal/bin/.gitkeep
+server/vendor/gdal/lib/*
+!server/vendor/gdal/lib/.gitkeep
+server/vendor/gdal/share/*
+!server/vendor/gdal/share/.gitkeep
+server/vendor/osgeo4w/
+/__pycache__

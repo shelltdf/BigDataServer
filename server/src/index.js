@@ -19,7 +19,7 @@ const {
   validateTileCoords,
   countTilesInRange,
 } = require('./gisTileDiskCache');
-const { isGdalAddoAvailable, generatePyramid, deletePyramid } = require('./gisGdalPyramid');
+const { isGdalAddoAvailable, generatePyramid, generatePyramidWithProgress, deletePyramid } = require('./gisGdalPyramid');
 const httpCounters = require('./httpCounters');
 const visitHeatmap = require('./visitHeatmap');
 const visitGeo = require('./visitGeo');
@@ -376,7 +376,7 @@ app.post('/api/projects/:id/gis/upload', gisUpload.single('file'), async (req, r
   }
 });
 
-/** GeoTIFF 金字塔：gdaladdo 生成内部 overview */
+/** GeoTIFF 金字塔：gdaladdo 生成内部 overview（?stream=1 时为 SSE，推送 gdaladdo 日志） */
 app.post('/api/projects/:id/gis/layers/:layerId/pyramid/generate', async (req, res) => {
   try {
     const project = await registry.getProject(DATA_DIR, req.params.id);
@@ -393,6 +393,33 @@ app.post('/api/projects/:id/gis/layers/:layerId/pyramid/generate', async (req, r
     if (ext !== '.tif' && ext !== '.tiff') {
       return jsonError(res, 400, 'only GeoTIFF supports pyramid', 'VALIDATION');
     }
+
+    const wantStream =
+      req.query.stream === '1' || String(req.headers.accept || '').includes('text/event-stream');
+
+    if (wantStream) {
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
+      const send = (obj) => {
+        res.write(`data: ${JSON.stringify(obj)}\n\n`);
+      };
+      try {
+        await generatePyramidWithProgress(abs, send, req);
+        const updated = await refreshGisLayerUploadMeta(project.id, layerId);
+        send({ type: 'done', project: updated });
+      } catch (e) {
+        send({
+          type: 'error',
+          message: e.message || String(e),
+          code: e.code || undefined,
+        });
+      }
+      res.end();
+      return;
+    }
+
     await generatePyramid(abs);
     const updated = await refreshGisLayerUploadMeta(project.id, layerId);
     res.json({ project: updated });

@@ -332,6 +332,82 @@ export async function postGisPyramidGenerate(projectId: string, layerId: string)
   return data.project;
 }
 
+/** SSE：生成金字塔时实时推送 gdaladdo 输出（与 postGisPyramidGenerate 二选一） */
+export type GisPyramidStreamEvent =
+  | { type: 'log'; channel: 'stderr' | 'stdout'; line: string }
+  | { type: 'done'; project: Project }
+  | { type: 'error'; message: string; code?: string };
+
+function parseSseDataLines(block: string, onEvent: (ev: GisPyramidStreamEvent) => void): Project | undefined {
+  let project: Project | undefined;
+  for (const line of block.split('\n')) {
+    if (!line.startsWith('data:')) continue;
+    const raw = line.startsWith('data: ') ? line.slice(6) : line.slice(5).trimStart();
+    let ev: GisPyramidStreamEvent;
+    try {
+      ev = JSON.parse(raw) as GisPyramidStreamEvent;
+    } catch {
+      continue;
+    }
+    onEvent(ev);
+    if (ev.type === 'done' && ev.project) project = ev.project;
+    if (ev.type === 'error') throw new Error(ev.message);
+  }
+  return project;
+}
+
+export async function postGisPyramidGenerateStream(
+  projectId: string,
+  layerId: string,
+  onEvent: (ev: GisPyramidStreamEvent) => void
+): Promise<Project> {
+  const url = `/api/projects/${projectId}/gis/layers/${layerId}/pyramid/generate?stream=1`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { Accept: 'text/event-stream', 'Content-Type': 'application/json' },
+  });
+  if (!res.ok) {
+    const data = await parseJson<{ error?: string }>(res).catch(() => ({}));
+    throw new Error(data.error || `pyramid ${res.status}`);
+  }
+  const reader = res.body?.getReader();
+  if (!reader) throw new Error('no response body');
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let project: Project | undefined;
+
+  const consumeBuffer = (): void => {
+    buffer = buffer.replace(/\r\n/g, '\n');
+    for (;;) {
+      const sep = buffer.indexOf('\n\n');
+      if (sep < 0) break;
+      const block = buffer.slice(0, sep);
+      buffer = buffer.slice(sep + 2);
+      const p = parseSseDataLines(block, onEvent);
+      if (p) project = p;
+    }
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (value) {
+      buffer += decoder.decode(value, { stream: true });
+      consumeBuffer();
+    }
+    if (done) {
+      buffer += decoder.decode();
+      consumeBuffer();
+      if (!project && buffer.trim()) {
+        const p = parseSseDataLines(buffer, onEvent);
+        if (p) project = p;
+      }
+      break;
+    }
+  }
+  if (!project) throw new Error('pyramid stream ended without result');
+  return project;
+}
+
 /** 瓦片预热任务状态（GET /gis/tile-cache/warm/status） */
 export interface GisTileWarmStats {
   cacheHits: number;
