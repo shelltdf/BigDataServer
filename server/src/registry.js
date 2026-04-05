@@ -267,6 +267,12 @@ async function listProjects(dataDir) {
   return out;
 }
 
+/** 仅项目数量（读 registry，不做 enrich），供仪表盘等高频接口使用 */
+async function countProjects(dataDir) {
+  const rows = await loadProjects(dataDir);
+  return rows.length;
+}
+
 async function getProject(dataDir, id) {
   const projects = await loadProjects(dataDir);
   const row = projects.find((p) => p.id === id);
@@ -336,6 +342,7 @@ module.exports = {
   saveServerConfig,
   createProject,
   listProjects,
+  countProjects,
   getProject,
   updateProject,
   deleteProject,

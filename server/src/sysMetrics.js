@@ -3,6 +3,56 @@ const si = require('systeminformation');
 let prevNetStats = null;
 let prevNetTime = 0;
 
+/** 仪表盘高频轮询时复用最近一次采集，避免每次请求都跑 systeminformation（尤其 networkStats 在部分系统上较耗 CPU） */
+let snapshotCache = null;
+let snapshotCacheTime = 0;
+let snapshotInflight = null;
+
+/**
+ * 启动时 si.graphics() 一次后缓存；GPU 型号/显存等不热插拔，无需每次轮询。
+ * 占用率等字段为启动时刻快照；设 SYS_METRICS_SKIP_GPU=1 则跳过探测（gpu 始终为 null）。
+ */
+let gpuStaticCache = null;
+
+function snapshotCacheTtlMs() {
+  const n = Number(process.env.SYS_METRICS_CACHE_MS);
+  if (Number.isFinite(n) && n >= 0) return n;
+  return 5000;
+}
+
+function graphicsToGpuList(graphics) {
+  const gpus = [];
+  if (graphics && Array.isArray(graphics.controllers)) {
+    for (const c of graphics.controllers) {
+      gpus.push({
+        vendor: c.vendor || '',
+        model: c.model || '',
+        vram: c.vram || null,
+        vramDynamic: c.vramDynamic || null,
+        utilizationGpu: c.utilizationGpu != null ? c.utilizationGpu : null,
+      });
+    }
+  }
+  return gpus.length ? gpus : null;
+}
+
+/**
+ * 服务启动时调用一次；应在 listen 之前 await，保证首屏仪表盘即有 GPU 信息。
+ */
+async function probeGpuAtStartup() {
+  const v = process.env.SYS_METRICS_SKIP_GPU;
+  if (v === '1' || v === 'true') {
+    gpuStaticCache = null;
+    return;
+  }
+  try {
+    const graphics = await si.graphics();
+    gpuStaticCache = graphicsToGpuList(graphics);
+  } catch {
+    gpuStaticCache = null;
+  }
+}
+
 function formatBytes(n) {
   if (n < 1024) return `${Math.round(n)} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB/s`;
@@ -62,12 +112,11 @@ async function collectNetworkSpeed() {
   };
 }
 
-async function collectSnapshot() {
-  const [load, mem, fsSize, graphics, networkSpeed] = await Promise.all([
+async function collectSnapshotUncached() {
+  const [load, mem, fsSize, networkSpeed] = await Promise.all([
     si.currentLoad().catch(() => null),
     si.mem().catch(() => null),
     si.fsSize().catch(() => []),
-    si.graphics().catch(() => null),
     collectNetworkSpeed(),
   ]);
 
@@ -110,26 +159,40 @@ async function collectSnapshot() {
       }
     : null;
 
-  const gpus = [];
-  if (graphics && Array.isArray(graphics.controllers)) {
-    for (const c of graphics.controllers) {
-      gpus.push({
-        vendor: c.vendor || '',
-        model: c.model || '',
-        vram: c.vram || null,
-        vramDynamic: c.vramDynamic || null,
-        utilizationGpu: c.utilizationGpu != null ? c.utilizationGpu : null,
-      });
-    }
-  }
-
   return {
     cpu,
     memory,
     disk,
-    gpu: gpus.length ? gpus : null,
+    gpu: gpuStaticCache,
     network: networkSpeed,
   };
 }
 
-module.exports = { collectSnapshot, formatBytes };
+/**
+ * 带短时缓存的系统指标；同一时刻多个并发请求会共用一次采集（见 snapshotInflight）。
+ */
+async function collectSnapshot() {
+  const ttl = snapshotCacheTtlMs();
+  const now = Date.now();
+  if (ttl > 0 && snapshotCache && now - snapshotCacheTime < ttl) {
+    return snapshotCache;
+  }
+  if (snapshotInflight) {
+    return snapshotInflight;
+  }
+  snapshotInflight = (async () => {
+    try {
+      const snap = await collectSnapshotUncached();
+      if (ttl > 0) {
+        snapshotCache = snap;
+        snapshotCacheTime = Date.now();
+      }
+      return snap;
+    } finally {
+      snapshotInflight = null;
+    }
+  })();
+  return snapshotInflight;
+}
+
+module.exports = { collectSnapshot, formatBytes, probeGpuAtStartup };

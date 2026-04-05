@@ -283,6 +283,9 @@ const en: Msg = {
   'dashboard.subtitle': 'Live metrics and visit heatmaps. Open project admin from the top right.',
   'dashboard.pollInterval': 'Refresh interval',
   'dashboard.refreshNow': 'Refresh now',
+  'dashboard.nextRefresh': 'Next in {n}s',
+  'dashboard.nextRefreshHint':
+    'Countdown to the next automatic refresh; manual refresh resets the timer.',
   'dashboard.loading': 'Loading…',
   'dashboard.loadError': 'Failed to load',
   'dashboard.degraded':
@@ -567,6 +570,8 @@ const zh: Msg = {
   'dashboard.subtitle': '实时监控与访问热力。右上角进入项目管理。',
   'dashboard.pollInterval': '刷新间隔',
   'dashboard.refreshNow': '立即刷新',
+  'dashboard.nextRefresh': '距下次刷新 {n} 秒',
+  'dashboard.nextRefreshHint': '距离下次自动刷新的倒计时；点击「立即刷新」会重新开始计时。',
   'dashboard.loading': '加载中…',
   'dashboard.loadError': '加载失败',
   'dashboard.degraded':

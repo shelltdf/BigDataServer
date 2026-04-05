@@ -44,6 +44,16 @@ const app = express();
 const startTime = Date.now();
 const VERSION = require('../package.json').version;
 
+/** 仪表盘整页缓存：命中时不再跑 listProjects/sysMetrics，显著降 CPU；HTTP 计数仍每次刷新 */
+let dashboardMetricsCache = null;
+let dashboardMetricsCacheTime = 0;
+
+function dashboardMetricsCacheTtlMs() {
+  const n = Number(process.env.DASHBOARD_METRICS_CACHE_MS);
+  if (Number.isFinite(n) && n >= 0) return n;
+  return 5000;
+}
+
 app.set('trust proxy', 1);
 app.use(cors());
 app.use(express.json({ limit: '2mb' }));
@@ -79,21 +89,47 @@ app.get('/api/status', async (req, res) => {
 
 app.get('/api/metrics/dashboard', async (req, res) => {
   try {
-    const projects = await registry.listProjects(DATA_DIR);
+    const ttl = dashboardMetricsCacheTtlMs();
+    const now = Date.now();
+    if (ttl > 0 && dashboardMetricsCache && now - dashboardMetricsCacheTime < ttl) {
+      const c = dashboardMetricsCache;
+      return res.json({
+        ...c,
+        http: httpCounters.snapshot(),
+        uptimeSeconds: Math.floor((Date.now() - startTime) / 1000),
+        timestamp: new Date().toISOString(),
+      });
+    }
+    const projectCount = await registry.countProjects(DATA_DIR);
     const http = httpCounters.snapshot();
     const heatmap = visitHeatmap.getHeatmap();
     const geoHeatmap = visitGeo.getGeoHeatmap();
     const sys = await sysMetrics.collectSnapshot();
-    res.json({
+    const payload = {
       version: VERSION,
       uptimeSeconds: Math.floor((Date.now() - startTime) / 1000),
-      projectCount: projects.length,
+      projectCount,
       timestamp: new Date().toISOString(),
       http,
       heatmap,
       geoHeatmap,
       ...sys,
-    });
+    };
+    if (ttl > 0) {
+      dashboardMetricsCache = {
+        version: payload.version,
+        projectCount: payload.projectCount,
+        heatmap: payload.heatmap,
+        geoHeatmap: payload.geoHeatmap,
+        cpu: payload.cpu,
+        memory: payload.memory,
+        disk: payload.disk,
+        gpu: payload.gpu,
+        network: payload.network,
+      };
+      dashboardMetricsCacheTime = Date.now();
+    }
+    res.json(payload);
   } catch (e) {
     jsonError(res, 500, e.message || 'internal error', 'INTERNAL');
   }
@@ -1525,6 +1561,7 @@ const port = Number(process.env.PORT) || 3000;
   await fs.mkdir(UPLOAD_TMP_DIR, { recursive: true });
   await visitHeatmap.init(DATA_DIR);
   await visitGeo.init(DATA_DIR);
+  await sysMetrics.probeGpuAtStartup();
   await setupSpa();
   const server = app.listen(port, () => {
     console.log(`BigDataServer listening on http://localhost:${port}`);

@@ -12,7 +12,15 @@
             <option v-for="o in pollOptions" :key="o" :value="o">{{ formatPollLabel(o) }}</option>
           </select>
         </label>
-        <button type="button" class="btn-refresh" :disabled="loading" @click="load">⟳ {{ t('dashboard.refreshNow') }}</button>
+        <button type="button" class="btn-refresh" :disabled="loading" @click="refreshNow">
+          ⟳ {{ t('dashboard.refreshNow') }}
+        </button>
+        <DashboardPollCooldown
+          v-if="data"
+          :next-refresh-at="nextRefreshAt"
+          :poll-ms="pollMs"
+          :loading="loading"
+        />
       </div>
     </header>
 
@@ -206,19 +214,44 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { fetchDashboardMetrics, type DashboardMetrics } from '../api';
+import DashboardPollCooldown from '../components/DashboardPollCooldown.vue';
 import GeoWorldHeatmap from '../components/GeoWorldHeatmap.vue';
 import { useI18n } from '../i18n';
 
 const { t, isZh, locale } = useI18n();
 
 const POLL_KEY = 'bigdata_dashboard_poll_ms';
-const pollOptions = [1000, 2000, 5000, 10000, 30000, 60000];
+const pollOptions = [2000, 5000, 8000, 10000, 30000, 60000];
 
 const loading = ref(true);
 const error = ref<string | null>(null);
 const data = ref<DashboardMetrics | null>(null);
 
+/** 默认 2s（可在下拉框调整；过短间隔会加重服务端采集与 CPU） */
 const pollMs = ref(2000);
+
+const nextRefreshAt = ref(0);
+let pollTimer: ReturnType<typeof setTimeout> | undefined;
+
+function bumpNextRefresh(): void {
+  nextRefreshAt.value = Date.now() + pollMs.value;
+}
+
+function clearPollTimer(): void {
+  if (pollTimer !== undefined) {
+    window.clearTimeout(pollTimer);
+    pollTimer = undefined;
+  }
+}
+
+function scheduleNextPoll(): void {
+  clearPollTimer();
+  pollTimer = window.setTimeout(async () => {
+    await load();
+    bumpNextRefresh();
+    scheduleNextPoll();
+  }, pollMs.value);
+}
 
 function readStoredPoll() {
   try {
@@ -362,28 +395,32 @@ async function load() {
   }
 }
 
-let poll: ReturnType<typeof setInterval> | undefined;
+async function refreshNow() {
+  clearPollTimer();
+  await load();
+  bumpNextRefresh();
+  scheduleNextPoll();
+}
 
 function restartPoll() {
-  if (poll !== undefined) {
-    window.clearInterval(poll);
-    poll = undefined;
-  }
-  poll = window.setInterval(load, pollMs.value);
+  clearPollTimer();
+  bumpNextRefresh();
+  scheduleNextPoll();
 }
 
 watch(pollMs, () => {
   restartPoll();
 });
 
-onMounted(() => {
+onMounted(async () => {
   readStoredPoll();
-  load();
-  restartPoll();
+  await load();
+  bumpNextRefresh();
+  scheduleNextPoll();
 });
 
 onUnmounted(() => {
-  if (poll !== undefined) window.clearInterval(poll);
+  clearPollTimer();
 });
 </script>
 
@@ -670,6 +707,8 @@ onUnmounted(() => {
   gap: 8px;
   margin-top: 14px;
   overflow-x: auto;
+  /* 避免仅在溢出时出现滚动条导致整段热力宽度跳变 */
+  scrollbar-gutter: stable;
 }
 .heat-y-labels {
   display: flex;
@@ -717,11 +756,12 @@ onUnmounted(() => {
   min-width: 0;
   border-radius: 3px;
   border: 1px solid rgba(148, 163, 184, 0.25);
-  transition: transform 0.15s ease;
+  transition: box-shadow 0.15s ease;
 }
+/* 不用 scale，避免右下角格子放大撑出容器、突然出现滚动条造成 UI 跳变 */
 .heat-cell:hover {
-  transform: scale(1.15);
   z-index: 1;
+  box-shadow: inset 0 0 0 2px rgba(14, 165, 233, 0.9);
 }
 .geo-section {
   margin-top: 24px;
